@@ -4,6 +4,7 @@
 #include "Estimation/Attitude/attitude.h"
 #include "Estimation/Gate/gate.h"
 #include "HW_Drivers/IMU/imu.h"
+#include "HW_Drivers/TOF/tof.h"
 #include "moto_app.h"
 #include "moto_params.h"
 #include <math.h>
@@ -21,6 +22,7 @@
 #define MOTO_WIFI_RUN_MS        5u
 #define MOTO_WIFI_RUN_IDLE_MS   50u
 #define MOTO_WIFI_SCHEMA_MS     30u
+#define MOTO_WIFI_TOF_MS        100u
 #define MOTO_WIFI_DIAG_MS       1000u
 #define MOTO_WIFI_SAVE_IDLE_MS  100u
 
@@ -30,7 +32,7 @@ static uint8 s_wifi_frame[STATION_WIFI_FRAME_MAX];
 
 static char request[64], save_group[24];
 static uint16 schema_seq, save_seq;
-static uint32 last_att, last_run, last_status, last_schema, last_diag, last_rx_ms;
+static uint32 last_att, last_run, last_status, last_schema, last_tof, last_diag, last_rx_ms;
 static uint32 cfg_rx_error, cfg_tx_drop;
 static uint8 connected, schema_index, rx_used, dropping, run_active;
 
@@ -127,7 +129,7 @@ uint8 moto_wifi_connect(void)
     save_group[0] = 0;
     connected = station_wifi_init();
     const uint32 now = gate_uptime_ms();
-    last_att = last_run = last_status = last_schema = last_diag = last_rx_ms = now;
+    last_att = last_run = last_status = last_schema = last_tof = last_diag = last_rx_ms = now;
     return connected;
 }
 
@@ -185,6 +187,30 @@ static void gate_status(unsigned seq)
         (unsigned long)g.flags, (double)g.bearing_deg, (double)g.field_norm,
         (unsigned)g.raw[0], (unsigned)g.raw[1], (unsigned)g.raw[2], (unsigned)g.raw[3],
         (double)g.filtered[0], (double)g.filtered[1], (double)g.filtered[2], (double)g.filtered[3]);
+}
+
+static void tof_status(unsigned seq, uint32 now)
+{
+    tof_snapshot_t t;
+    tof_get(&t, now);
+    (void)push_line(0, "rsp:%u,ok,tof_status,%u,%u,%lu,%lu,%u,%u,%u,%u,%u\n",
+        seq, (unsigned)t.initialized, (unsigned)t.valid,
+        (unsigned long)t.sample_seq, (unsigned long)t.age_ms,
+        (unsigned)t.raw_mm, (unsigned)t.filtered_mm,
+        (unsigned)t.min_zone, (unsigned)t.device_id, (unsigned)t.revision_id);
+}
+
+static void tof_grid(unsigned seq, uint32 now)
+{
+    tof_snapshot_t t;
+    tof_get(&t, now);
+    (void)push_line(0,
+        "rsp:%u,ok,tof_grid,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
+        seq,
+        (unsigned)t.zone_mm[0],  (unsigned)t.zone_mm[1],  (unsigned)t.zone_mm[2],  (unsigned)t.zone_mm[3],
+        (unsigned)t.zone_mm[4],  (unsigned)t.zone_mm[5],  (unsigned)t.zone_mm[6],  (unsigned)t.zone_mm[7],
+        (unsigned)t.zone_mm[8],  (unsigned)t.zone_mm[9],  (unsigned)t.zone_mm[10], (unsigned)t.zone_mm[11],
+        (unsigned)t.zone_mm[12], (unsigned)t.zone_mm[13], (unsigned)t.zone_mm[14], (unsigned)t.zone_mm[15]);
 }
 
 static void imu_status(unsigned seq)
@@ -298,6 +324,8 @@ static void execute(char *line, uint32 now)
         }
     }
     else if (count == 2u && !strcmp(field[0], "gate_status")) gate_status(seq);
+    else if (count == 2u && !strcmp(field[0], "tof_status")) tof_status(seq, now);
+    else if (count == 2u && !strcmp(field[0], "tof_grid")) tof_grid(seq, now);
     else if (count == 2u && !strcmp(field[0], "imu_status")) imu_status(seq);
     else if (count == 2u && !strcmp(field[0], "imu_fault_raw")) imu_fault_raw(seq);
     else if (count == 2u && !strcmp(field[0], "remote")) remote_status(seq, now);
@@ -527,6 +555,17 @@ void moto_wifi_poll(uint32 now)
             (double)enc_avg,
             (double)cfg_tx_drop,
             flags);
+    }
+
+    if ((uint32)(now - last_tof) >= MOTO_WIFI_TOF_MS)
+    {
+        tof_snapshot_t t;
+        last_tof = now;
+        tof_get(&t, now);
+        (void)push_line(MOTO_WIFI_TX_RESERVE, "tof:%lu,%u,%u,%u,%u,%u,%lu\n",
+            (unsigned long)now, (unsigned)t.initialized, (unsigned)t.valid,
+            (unsigned)t.raw_mm, (unsigned)t.filtered_mm,
+            (unsigned)t.min_zone, (unsigned long)t.sample_seq);
     }
 
     if ((uint32)(now - last_diag) >= MOTO_WIFI_DIAG_MS)

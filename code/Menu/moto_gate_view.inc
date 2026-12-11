@@ -44,3 +44,48 @@ static void draw_gate(void)
     show_line(148, line, RGB565_WHITE);
 }
 
+static void draw_tof(uint32 now)
+{
+    tof_snapshot_t t;
+    char line[35], cell[8];
+    tof_get(&t, now);
+
+    show_columns(172, "VL53L8CX 4x4", RGB565_CYAN,
+                 !t.initialized ? "INIT FAIL" : t.valid ? "OK" : "WAIT",
+                 !t.initialized ? RGB565_RED : t.valid ? RGB565_GREEN : RGB565_YELLOW);
+    if (!t.initialized)
+    {
+        (void)snprintf(line, sizeof(line), "ID 0x%02X REV 0x%02X",
+                       (unsigned)t.device_id, (unsigned)t.revision_id);
+        show_line(192, line, RGB565_GRAY);
+        show_line(210, "Check I2C & LPn wiring", RGB565_YELLOW);
+        show_line(228, "", RGB565_WHITE);
+        show_line(244, "", RGB565_WHITE);
+    }
+    else
+    {
+        for (unsigned r = 0u; r < 4u; ++r)
+        {
+            unsigned pos = 0u;
+            for (unsigned c = 0u; c < 4u; ++c)
+            {
+                const unsigned idx = r * 4u + c;
+                if (t.zone_valid[idx])
+                    (void)snprintf(cell, sizeof(cell), "%4u ", (unsigned)t.zone_mm[idx]);
+                else
+                    (void)snprintf(cell, sizeof(cell), "  -- ");
+                for (unsigned k = 0u; cell[k] && pos < 29u; ++k)
+                    line[pos++] = cell[k];
+            }
+            line[pos] = 0;
+            show_line((uint16)(190u + r * 16u), line, RGB565_WHITE);
+        }
+    }
+    if (t.valid)
+        (void)snprintf(line, sizeof(line), "Min %umm Z%u  P33.4/5 L20.10",
+                       (unsigned)t.filtered_mm, (unsigned)t.min_zone);
+    else
+        (void)snprintf(line, sizeof(line), "SCL P33.4 SDA P33.5 LPn 20.10");
+    show_line(256, line, RGB565_GRAY);
+}
+

@@ -2,6 +2,7 @@
 #include "Estimation/Gate/gate.h"
 #include "Estimation/Attitude/attitude.h"
 #include "HW_Drivers/IMU/imu.h"
+#include "HW_Drivers/TOF/tof.h"
 #include "moto_app.h"
 #include "PID.h"
 #include "moto_board.h"
@@ -507,6 +508,8 @@ void moto_app_init(void)
                    wifi_ok ? "WiFi INIT DONE" : "WiFi INIT FAIL",
                    wifi_ok ? RGB565_GREEN : RGB565_RED);
 
+    (void)tof_init();
+
     if (moto_recalibrate_imu())
     {
         boot_show_line(BOOT_ROW_IMU_Y, "IMU INIT... (KEEP STILL)", RGB565_YELLOW);
@@ -525,6 +528,7 @@ void moto_app_poll(void)
 {
     const uint32 now = gate_uptime_ms();
     gate_poll();
+    tof_poll(now);
     if (boot_phase == BOOT_WAIT_IMU)
     {
         const uint8 phase = imu_phase;

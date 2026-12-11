@@ -328,6 +328,43 @@
         "label": "等待2最大",
         "unit": "ms"
       }
+    ],
+    "tof": [
+      {
+        "name": "tof_uptime",
+        "label": "ToF 时间",
+        "unit": "ms"
+      },
+      {
+        "name": "tof_init",
+        "label": "ToF 初始化",
+        "unit": ""
+      },
+      {
+        "name": "tof_valid",
+        "label": "ToF 有效",
+        "unit": ""
+      },
+      {
+        "name": "tof_raw_mm",
+        "label": "ToF 最近原始",
+        "unit": "mm"
+      },
+      {
+        "name": "tof_filt_mm",
+        "label": "ToF 最近滤波",
+        "unit": "mm"
+      },
+      {
+        "name": "tof_min_zone",
+        "label": "ToF 最近分区",
+        "unit": ""
+      },
+      {
+        "name": "tof_seq",
+        "label": "ToF 序号",
+        "unit": ""
+      }
     ]
   },
   "parameters": {
@@ -969,7 +1006,8 @@
     "imu_state",
     "att_state",
     "mcu_tx_drop",
-    "param_revision"
+    "param_revision",
+    "tof_filt_mm"
   ],
   "safety_rules": {
     "remote_start": false,
@@ -1107,6 +1145,11 @@
       "telemetry_lost",
       "wdiag_gap_max",
       "wdiag_errors"
+    ],
+    "ToF 测距": [
+      "tof_filt_mm",
+      "tof_raw_mm",
+      "tof_valid"
     ]
   },
   "default_plot_channels": {

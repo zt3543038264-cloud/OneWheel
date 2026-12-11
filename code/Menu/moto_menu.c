@@ -3,6 +3,7 @@
 #include "Menu/menu_tree.h"
 #include "Estimation/Gate/gate.h"
 #include "Estimation/Gate/bearing_candidate.h"
+#include "HW_Drivers/TOF/tof.h"
 #include "Protocols/moto_wireless.h"
 #include "Protocols/station_wifi.h"
 #include "moto_app.h"
@@ -16,7 +17,7 @@ enum { PAGE_ROOT, PAGE_PID, PAGE_ROLL_PID, PAGE_PITCH_PID, PAGE_YAW_PID, PAGE_ZE
        PAGE_ATTITUDE, PAGE_MOTOR, PAGE_GATE, PAGE_WIFI, PAGE_STORAGE };
 enum { ACT_BALANCE, ACT_ROLL_RATE, ACT_ROLL_BAL, ACT_PITCH_RATE, ACT_PITCH_BAL,
        ACT_YAW_RATE, ACT_ROLL_YAW, ACT_MOTOR_LEFT, ACT_MOTOR_RIGHT, ACT_MOTOR_BOTH,
-       ACT_ZERO, ACT_IMU, ACT_WIFI, ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
+       ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI, ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
 /* IPS200 in portrait, 240 x 320 with 8 x 16 characters. */
 #define UI_COLUMNS     30u
 #define UI_CHAR_WIDTH   8u
@@ -170,6 +171,7 @@ void moto_menu_init(void)
 
     Menu_Item *imu_page=folder(root,"Attitude",PAGE_ATTITUDE);
     action(imu_page,"Recalibrate IMU",ACT_IMU);
+    action(imu_page,"Re-init ToF",ACT_TOF);
     add_back(imu_page);
     Menu_Item *motor=folder(root,"Motor",PAGE_MOTOR);
     for (unsigned i=0;i<2u;++i)
@@ -178,7 +180,7 @@ void moto_menu_init(void)
     action(motor,"Test Right",ACT_MOTOR_RIGHT);
     action(motor,"Test Both",ACT_MOTOR_BOTH);
     add_back(motor);
-    (void)folder(root,"Gate Debug",PAGE_GATE);
+    (void)folder(root,"Gate / ToF",PAGE_GATE);
     Menu_Item *wifi=folder(root,"WiFi SPI",PAGE_WIFI);
     action(wifi,"Connect / Disconnect",ACT_WIFI);
     add_back(wifi);
@@ -312,6 +314,7 @@ static void draw(uint32 now,uint8 redraw)
     case PAGE_GATE:
         show_line(20,"LEVEL   RAW      FILTERED",RGB565_CYAN);
         draw_gate();
+        draw_tof(now);
         break;
     case PAGE_WIFI:
     {
@@ -412,6 +415,9 @@ static void run_action(uint8 id,uint32 now)
         break;
     case ACT_IMU:
         message(moto_recalibrate_imu()?"IMU CAL STARTED":"IMU INIT FAIL",now);
+        break;
+    case ACT_TOF:
+        message(tof_init()?"VL53L8CX OK":"VL53L8CX FAIL",gate_uptime_ms());
         break;
     case ACT_WIFI:
         if (moto_wifi_connected())
