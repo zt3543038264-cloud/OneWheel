@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-/* Frozen observation in model channel order (up, front, +120 deg, -120 deg).
+/* Frozen observation in physical order (up, front, rear left, rear right).
  * available describes a fresh mathematical estimate, not a motion command. */
 typedef struct {
     uint32_t sample_seq, sample_ms, age_ms, flags;
@@ -21,7 +21,7 @@ typedef struct {
 
 /* Sampling and filtering run in the PIT ISR. The solver and readout run in foreground. */
 void gate_init(void);
-void gate_capture_1ms(void);
+void gate_capture_1ms(float pitch, float roll, float yaw, uint8_t valid);
 uint32_t gate_uptime_ms(void);
 void gate_poll(void);
 gate_adc_snapshot_t gate_get_adc(void);

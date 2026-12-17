@@ -182,11 +182,12 @@ static void gate_status(unsigned seq)
         return;
     }
     (void)push_line(0,
-        "rsp:%u,ok,gate_status,%lu,%lu,%u,%lu,%.2f,%.4g,%u,%u,%u,%u,%.1f,%.1f,%.1f,%.1f,0,0,0\n",
+        "rsp:%u,ok,gate_status,%lu,%lu,%u,%lu,%.2f,%.4g,%u,%u,%u,%u,%.1f,%.1f,%.1f,%.1f,%.2f,%.2f,%.2f\n",
         seq, (unsigned long)g.sample_seq, (unsigned long)g.age_ms, (unsigned)g.available,
         (unsigned long)g.flags, (double)g.bearing_deg, (double)g.field_norm,
         (unsigned)g.raw[0], (unsigned)g.raw[1], (unsigned)g.raw[2], (unsigned)g.raw[3],
-        (double)g.filtered[0], (double)g.filtered[1], (double)g.filtered[2], (double)g.filtered[3]);
+        (double)g.filtered[0], (double)g.filtered[1], (double)g.filtered[2], (double)g.filtered[3],
+        (double)g.pitch_deg, (double)g.roll_deg, (double)g.yaw_deg);
 }
 
 static void tof_status(unsigned seq, uint32 now)
@@ -324,6 +325,14 @@ static void execute(char *line, uint32 now)
         }
     }
     else if (count == 2u && !strcmp(field[0], "gate_status")) gate_status(seq);
+    else if (count == 2u && !strcmp(field[0], "nav_status"))
+    {
+        moto_status_t s;
+        moto_status_snapshot(&s);
+        (void)push_line(0, "rsp:%u,ok,nav_status,%lu,%s,%.3f,%d,%d,%d\n",
+                        (unsigned)seq, (unsigned long)now, s.state, (double)s.nav_peak,
+                        s.nav_counts, s.encoder_left, s.encoder_right);
+    }
     else if (count == 2u && !strcmp(field[0], "tof_status")) tof_status(seq, now);
     else if (count == 2u && !strcmp(field[0], "tof_grid")) tof_grid(seq, now);
     else if (count == 2u && !strcmp(field[0], "imu_status")) imu_status(seq);

@@ -1,7 +1,7 @@
 #include "zf_common_headfile.h"
 #include "Menu/moto_menu.h"
 #include "Menu/menu_tree.h"
-#include "Estimation/Gate/gate.h"
+#include "Estimation/Gate/gate_navigation.h"
 #include "Estimation/Gate/bearing_candidate.h"
 #include "HW_Drivers/TOF/tof.h"
 #include "Protocols/moto_wireless.h"
@@ -14,10 +14,10 @@
 #include <stdio.h>
 
 enum { PAGE_ROOT, PAGE_PID, PAGE_ROLL_PID, PAGE_PITCH_PID, PAGE_YAW_PID, PAGE_ZERO,
-       PAGE_ATTITUDE, PAGE_MOTOR, PAGE_GATE, PAGE_WIFI, PAGE_STORAGE };
+       PAGE_ATTITUDE, PAGE_MOTOR, PAGE_GATE, PAGE_NAV, PAGE_WIFI, PAGE_STORAGE };
 enum { ACT_BALANCE, ACT_ROLL_RATE, ACT_ROLL_BAL, ACT_PITCH_RATE, ACT_PITCH_BAL,
        ACT_YAW_RATE, ACT_ROLL_YAW, ACT_MOTOR_LEFT, ACT_MOTOR_RIGHT, ACT_MOTOR_BOTH,
-       ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI, ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
+       ACT_GATE_NAV, ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI, ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
 /* IPS200 in portrait, 240 x 320 with 8 x 16 characters. */
 #define UI_COLUMNS     30u
 #define UI_CHAR_WIDTH   8u
@@ -181,6 +181,9 @@ void moto_menu_init(void)
     action(motor,"Test Both",ACT_MOTOR_BOTH);
     add_back(motor);
     (void)folder(root,"Gate / ToF",PAGE_GATE);
+    Menu_Item *nav=folder(root,"Gate Nav",PAGE_NAV);
+    action(nav,"Start slide + forward",ACT_GATE_NAV);
+    add_back(nav);
     Menu_Item *wifi=folder(root,"WiFi SPI",PAGE_WIFI);
     action(wifi,"Connect / Disconnect",ACT_WIFI);
     add_back(wifi);
@@ -311,6 +314,29 @@ static void draw(uint32 now,uint8 redraw)
         show_line(232,"ENC /25ms, SPD p/s",RGB565_GRAY);
         show_columns(252,"Motor",RGB565_WHITE,s.state,s.motor_test?RGB565_GREEN:RGB565_GRAY);
         break;
+    case PAGE_NAV:
+    {
+        gate_observation_t g = {0};
+        gate_get(&g);
+        const gate_command_t cmd = gate_command(&g);
+        show_line(72,"Cross gate / 12s max",RGB565_YELLOW);
+        show_columns(100,"State",RGB565_WHITE,s.state,RGB565_CYAN);
+        show_columns(120,"Gate",RGB565_WHITE,s.nav_crossing ? "IMU + ENC" : cmd.usable ? "READY" : "CHECK",
+                     cmd.usable ? RGB565_GREEN : RGB565_YELLOW);
+        if (g.available)
+            (void)snprintf(line,sizeof(line),"B %+.1f deg   F %.2f",(double)g.bearing_deg,(double)g.field_norm);
+        else (void)snprintf(line,sizeof(line),"B --   F %.2f",(double)g.field_norm);
+        show_line(144,line,RGB565_WHITE);
+        show_line(172,s.active ? "Drive offsets (deg)" : "Preview offsets (deg)",RGB565_CYAN);
+        (void)snprintf(line,sizeof(line),"R %+.2f   P %+.2f",
+                       (double)(s.active ? moto_pid_roll_cmd_deg() : cmd.roll),
+                       (double)(s.active ? moto_pid_pitch_cmd_deg() : cmd.pitch));
+        show_line(192,line,RGB565_WHITE);
+        (void)snprintf(line,sizeof(line),"Peak %.2f   Sum %+d",(double)s.nav_peak,s.nav_counts);
+        show_line(218,line,RGB565_CYAN);
+        show_line(240,"HOLD = balance only",RGB565_GRAY);
+        break;
+    }
     case PAGE_GATE:
         show_line(20,"LEVEL   RAW      FILTERED",RGB565_CYAN);
         draw_gate();
@@ -376,6 +402,9 @@ static void run_action(uint8 id,uint32 now)
     }
     switch (id)
     {
+    case ACT_GATE_NAV:
+        message(moto_gate_nav_request() ? "NAV REQUESTED" : "CHECK GATE / IMU",now);
+        break;
     case ACT_BALANCE:
         start_test(moto_start_request(),"DUAL R+P REQUESTED",now);
         break;

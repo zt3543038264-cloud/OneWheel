@@ -6,6 +6,9 @@
 
 typedef struct {
     float roll, pitch, yaw, roll_rate, pitch_rate, yaw_rate, target_rate, pitch_target_rate;
+    int nav_counts;
+    float nav_peak;
+    uint8 nav_crossing;
     int encoder_left, encoder_right;
     int speed_left, speed_right;
     uint16 pwm_left, pwm_right;
@@ -32,6 +35,7 @@ uint8 moto_remote_drive_set(uint8 mode, float roll_cmd, float pitch_cmd, uint32 
 void moto_remote_drive_clear(void);
 uint8 moto_stopped(void);
 uint8 moto_start_request(void);
+uint8 moto_gate_nav_request(void);
 uint8 moto_roll_rate_test_request(void);
 uint8 moto_roll_balance_test_request(void);
 uint8 moto_pitch_rate_test_request(void);

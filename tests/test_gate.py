@@ -66,8 +66,10 @@ static void feed(const double values[4], unsigned mask) {
         MODULE_VADC.G[0].result[i].B.VF = (mask >> i) & 1;
     }
 }
+static float pitch, roll, yaw;
+static unsigned valid = 1;
 static void advance(unsigned count) {
-    for (unsigned i = 0; i < count; ++i) gate_capture_1ms();
+    for (unsigned i = 0; i < count; ++i) gate_capture_1ms(pitch, roll, yaw, valid);
     gate_poll();
 }
 static void sample(const double values[4], unsigned mask) {
@@ -80,7 +82,7 @@ int main(void) {
     gate_init();
     assert(configured == 15 && !gate_get(&out));
     assert(gate_get_adc().fresh_mask == 0);
-    BC_Forward(32, 0.8, 0, 0, adc);
+    adc[0]=134; adc[1]=869; adc[2]=2005; adc[3]=149;
     sample(adc, 7);
     assert(!gate_get(&out));
     gate_adc_snapshot_t channels = gate_get_adc();
@@ -91,14 +93,14 @@ int main(void) {
     advance(1);
     assert(gate_get(&out) && out.available && out.sample_seq == 1);
     assert(gate_get_adc().fresh_mask == 15);
-    assert(fabs(out.bearing_deg - 32) < 1 && out.yaw_deg == 0);
+    assert(fabs(out.bearing_deg - 38) < 1 && out.yaw_deg == 0);
     for (int i = 1; i <= 10; ++i) {
         sample(i == 10 ? spike : adc, 15);
         assert(gate_get(&out));
         assert(out.sample_seq == (i == 10 ? 11u : 1u));
     }
     assert(out.raw[0] == 4000 && fabs(out.filtered[0]-adc[0]) < 1);
-    assert(out.available && fabs(out.bearing_deg - 32) < 1);
+    assert(out.available && fabs(out.bearing_deg - 38) < 1);
     advance(80);
     assert(gate_get(&out) && out.available && out.age_ms == 80);
     sample(adc, 7);
@@ -114,9 +116,16 @@ int main(void) {
     sample(zero, 15);
     assert(gate_get(&out) && !out.available && (out.flags & BC_NO_SIGNAL) && out.age_ms == 0);
     advance(10);
-    BC_Forward(-27, 0.8, 0, 0, adc);
+    pitch = 12; roll = -7; yaw = 36;
+    adc[0]=136; adc[1]=729; adc[2]=745; adc[3]=1445;
     sample(adc, 15);
-    assert(gate_get(&out) && out.available && fabs(out.bearing_deg + 27) < 1);
+    assert(gate_get(&out) && out.available && fabs(out.bearing_deg + 24) < 1);
+    assert(out.pitch_deg == pitch && out.roll_deg == roll && out.yaw_deg == yaw);
+    assert(out.raw[2] == (unsigned)(adc[2]+0.5));
+    valid = 0;
+    advance(10);
+    sample(adc, 15);
+    assert(gate_get(&out) && !out.available && isnan(out.bearing_deg));
     return 0;
 }
 """)
@@ -132,6 +141,14 @@ def test_gate_menu_snapshot_display(tmp_path):
     main.write_text(r"""
 #include <assert.h>
 #include <stdio.h>
+#include <math.h>
+enum { RGB565_CYAN, RGB565_RED, RGB565_GRAY };
+typedef unsigned uint32;
+typedef struct { int initialized, valid, device_id, revision_id, filtered_mm, min_zone, zone_valid[16], zone_mm[16]; } tof_snapshot_t;
+static void tof_get(tof_snapshot_t *t, uint32 now) { (void)t; (void)now; }
+static void show_columns(int y,const char *a,int b,const char *c,int d) {
+    (void)y; (void)a; (void)b; (void)c; (void)d;
+}
 #include <string.h>
 #include "gate.h"
 #include "bearing_candidate.h"
@@ -178,4 +195,69 @@ int main(void) {
     exe = tmp_path / "menu_gate.exe"
     subprocess.run([*host_cc(), "-std=c99", "-I" + str(GATE),
                     "-I" + str(ROOT / "code/Menu"), str(main), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True, timeout=10)
+
+
+def test_gate_navigation_saturation_and_progress(tmp_path):
+    main = tmp_path / "navigation.c"
+    main.write_text(r"""
+#include "gate_navigation.h"
+#include <assert.h>
+
+static gate_run_t run;
+static gate_command_t tick(unsigned ms, float bearing, float field, unsigned flags, int counts)
+{
+    gate_observation_t g = {0};
+    g.sample_ms = ms;
+    g.field_norm = field;
+    g.bearing_deg = bearing;
+    g.flags = flags;
+    g.available = isfinite(bearing);
+    gate_command_t cmd = gate_command(&g);
+    gate_step(&run, &cmd, ms, 0, 0, counts);
+    return cmd;
+}
+
+int main(void)
+{
+    gate_start(&run, 0);
+    assert(tick(0, -20, 4, 0, 0).roll < 0);
+    tick(10, NAN, 5, BC_FIELD_INCOHERENT, 0);
+    assert(run.phase == NAV_APPROACH);
+    assert(tick(20, 20, 6, BC_EXTRAPOLATED, 0).roll > 0);
+    for (unsigned t=30; t<=200; t+=10) tick(t, 2, 6.5f, BC_EXTRAPOLATED, 0);
+    assert(run.centered && run.phase == NAV_APPROACH);
+    for (unsigned t=210; t<=1300; t+=10) {
+        gate_command_t c = tick(t, NAN, 13.3f, BC_SATURATED, 0);
+        assert(run.phase == (t < 250 ? NAV_APPROACH : NAV_CROSS));
+        assert(c.pitch > 0 && c.roll == 0);
+    }
+    assert(run.near_seen);
+    for (unsigned t=1310; t<=1600; t+=10) tick(t, NAN, 8, BC_SATURATED, -12);
+    assert(run.phase == NAV_CROSS);
+    tick(1610, NAN, 13.3f, BC_SATURATED, 10);
+    for (unsigned t=1620; t<1760; t+=10) {
+        tick(t, NAN, 9, BC_SATURATED, 12);
+        assert(run.phase == NAV_CROSS);
+    }
+    tick(1760, NAN, 9, BC_SATURATED, 12);
+    assert(run.phase == NAV_PASSED);
+
+    gate_start(&run, 2000);
+    tick(2000, -25, 4, 0, 0);
+    for (unsigned t=2010; t<=2220; t+=10) tick(t, NAN, 13.3f, BC_SATURATED, 20);
+    assert(run.phase == NAV_HOLD);
+    tick(2230, 0, 5, 0, 30);
+    assert(run.phase == NAV_HOLD);
+
+    gate_start(&run, 0);
+    gate_command_t c = tick(0, 0, 4, 0, 0);
+    gate_step(&run, &c, 81, 0, 0, 0);
+    assert(run.phase == NAV_HOLD);
+    return 0;
+}
+""")
+    exe = tmp_path / "navigation.exe"
+    subprocess.run([*host_cc(), "-std=c99", "-I" + str(GATE), str(main),
+                    "-lm", "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True, timeout=10)

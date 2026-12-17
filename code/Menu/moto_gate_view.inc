@@ -1,6 +1,6 @@
 static void draw_gate(void)
 {
-    static const char *const input[] = {"UP    A0", "FWD   A1", "+120  A2", "-120  A3"};
+    static const char *const input[] = {"UP    A0", "FWD   A1", "-120  A2", "+120  A3"};
     const gate_adc_snapshot_t adc = gate_get_adc();
     gate_observation_t obs = {0};
     char line[35], raw[6], filt[10];
@@ -24,10 +24,12 @@ static void draw_gate(void)
     const char *status = "WAIT";
     if (adc.fresh_mask != 15u) status = "ADC WAIT";
     else if (obs.flags & BC_STALE) status = "STALE";
+    else if (fresh && !isfinite(obs.yaw_deg)) status = "IMU WAIT";
     else if (obs.flags & BC_NO_SIGNAL) status = "NO SIGNAL";
-    else if (fresh && !obs.available) status = "INVALID";
     else if (fresh && (obs.flags & BC_SATURATED)) status = "SATURATED";
     else if (fresh && (obs.flags & BC_FIELD_INCOHERENT)) status = "POOR FIT";
+    else if (fresh && !obs.available) status = "INVALID";
+    else if (fresh && (obs.flags & BC_EXTRAPOLATED)) status = "OUT RANGE";
     else if (fresh && (obs.flags & BC_SIGN_UNCERTAIN)) status = "SIGN ?";
     else if (fresh && (obs.flags & BC_WEAK)) status = "WEAK";
     else if (fresh && obs.available) status = "VALID";

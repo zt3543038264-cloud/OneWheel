@@ -29,8 +29,8 @@
 
 #define MOTO_GATE_UP_ADC     ADC0_CH0_A0  /* P7.1 -> OPA_MOD1 IN1 */
 #define MOTO_GATE_FRONT_ADC  ADC0_CH1_A1  /* P7.3 -> IN2 */
-#define MOTO_GATE_PLUS_ADC   ADC0_CH2_A2  /* P7.4 -> IN3 */
-#define MOTO_GATE_MINUS_ADC  ADC0_CH3_A3  /* P7.6 -> IN4 */
+#define MOTO_GATE_MINUS_ADC  ADC0_CH2_A2  /* P7.4 -> IN3 */
+#define MOTO_GATE_PLUS_ADC   ADC0_CH3_A3  /* P7.6 -> IN4 */
 
 /* Rear-wheel upright IMU660RB (-Y up when dir=-1) mapping and balance seed. */
 #define MOTO_IMU_FORWARD_DIR (-1)

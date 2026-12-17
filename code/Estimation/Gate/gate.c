@@ -12,9 +12,9 @@
 #define GATE_SOLVE_INTERVAL_MS 10u
 #define GATE_MAX_AGE_MS 80u
 
-/* P7 has one conditioned channel per coil in solver order. */
+/* P7 has one conditioned channel per coil in physical ADC order. */
 static const adc_channel_enum channels[4] = {
-    MOTO_GATE_UP_ADC, MOTO_GATE_FRONT_ADC, MOTO_GATE_PLUS_ADC, MOTO_GATE_MINUS_ADC
+    MOTO_GATE_UP_ADC, MOTO_GATE_FRONT_ADC, MOTO_GATE_MINUS_ADC, MOTO_GATE_PLUS_ADC
 };
 
 static volatile uint32_t uptime_ms;
@@ -27,10 +27,12 @@ typedef struct {
     uint32_t seq, ms;
     uint16_t raw[4];
     float filtered[4];
-    uint8_t ready;
+    float pitch, roll, yaw;
+    uint8_t ready, pose_valid;
 } gate_sample_t;
 
 static gate_sample_t latest;
+static uint8_t tracking;
 static gate_observation_t frame;
 static uint8_t have_frame;
 
@@ -45,7 +47,7 @@ uint32_t gate_uptime_ms(void)
     return uptime_ms;
 }
 
-void gate_capture_1ms(void)
+void gate_capture_1ms(float pitch, float roll, float yaw, uint8_t valid)
 {
     const uint32_t now = ++uptime_ms;
     for (unsigned i = 0; i < 4u; ++i)
@@ -72,10 +74,76 @@ void gate_capture_1ms(void)
             input[i] = (float)adc_raw[i];
         }
         SyhFilter_Push(&filter, input, latest.filtered);
+        latest.pitch = pitch;
+        latest.roll = roll;
+        latest.yaw = yaw;
+        latest.pose_valid = valid;
         latest.ms = now;
         ++latest.seq;
         latest.ready = 1;
     }
+}
+
+/* 2026-12-17 upright turn, physical A0..A3 order. The envelope loses
+ * polarity, so regress cos(2*bearing), sin(2*bearing) on normalized levels.
+ * The resulting angle is a horizontal projection, modulo 180 degrees. */
+static void gate_solve(const gate_sample_t *sample)
+{
+    static const float floor_adc[4] = {100, 105, 105, 105};
+    static const float cosine[4] = {-2.126445f, 6.021804f, -1.292437f, -0.514322f};
+    static const float sine[4] = {-0.088041f, -1.936829f, 1.447070f, -1.026016f};
+    const float rad = 0.01745329252f;
+    const uint32_t dt = sample->ms - frame.sample_ms;
+    const float previous = frame.bearing_deg;
+    const float dy = sample->yaw - frame.yaw_deg;
+    const int resume = tracking && dt > 0u && dt <= 50u && fabsf(dy) <= 0.72f * dt + 1.0f;
+    float c = 0, s = 0, total = 0, signal = 0;
+    tracking = 0;
+    frame.available = 0;
+    frame.bearing_deg = NAN;
+    frame.flags = 0;
+    for (unsigned i = 0; i < 4u; ++i)
+    {
+        const float v = fmaxf(0, sample->filtered[i] - floor_adc[i]);
+        const float weight = v * sqrtf(v);
+        signal += v;
+        total += weight;
+        c += weight * cosine[i];
+        s += weight * sine[i];
+        if (sample->filtered[i] >= 3500.0f) frame.flags |= BC_SATURATED;
+    }
+    frame.field_norm = signal / 1000.0f;
+    if (signal < 100.0f) frame.flags |= BC_NO_SIGNAL;
+    if (!isfinite(frame.pitch_deg) || !isfinite(frame.roll_deg) || !isfinite(frame.yaw_deg))
+        frame.flags |= BC_INPUT_BAD;
+    if (frame.flags) return;
+
+    if (signal < 2000 || signal > 5400 || fabsf(frame.pitch_deg) > 12 || fabsf(frame.roll_deg) > 10)
+        frame.flags |= BC_EXTRAPOLATED;
+    const float coherence = sqrtf(c*c + s*s) / total;
+    if (coherence < 0.3f || coherence > 1.6f)
+    {
+        frame.flags |= BC_FIELD_INCOHERENT;
+        return;
+    }
+
+    /* Recover level azimuth assuming locally horizontal field. */
+    const float beta = 0.5f * atan2f(s, c);
+    const float pitch = frame.pitch_deg * rad;
+    const float roll = frame.roll_deg * rad;
+    const float right = sinf(beta) * cosf(pitch) - cosf(beta) * sinf(pitch) * sinf(roll);
+    const float forward = cosf(beta) * cosf(roll);
+    float angle = atan2f(right, forward) / rad;
+    if (resume)
+    {
+        /* A counterclockwise turn increases both IMU yaw and right-positive bearing. */
+        const float predicted = previous + dy;
+        const float error = remainderf(angle - predicted, 180.0f);
+        angle = predicted + error * dt / (40.0f + dt);
+    }
+    frame.bearing_deg = remainderf(angle, 180.0f);
+    frame.available = 1;
+    tracking = 1;
 }
 
 void gate_poll(void)
@@ -88,23 +156,19 @@ void gate_poll(void)
     if (!sample.ready || (have_frame && sample.seq == frame.sample_seq) ||
         gate_uptime_ms() - sample.ms > GATE_MAX_AGE_MS) return;
 
-    double adc[4];
-    BC_Result result;
     for (unsigned i = 0; i < 4u; ++i)
     {
         frame.raw[i] = sample.raw[i];
         frame.filtered[i] = sample.filtered[i];
-        adc[i] = sample.filtered[i];
     }
-    /* Test fixture is level. No IMU or yaw branch tracking is active. */
-    BC_Run(adc, 0.0, 0.0, &result);
+    const int valid = sample.pose_valid && isfinite(sample.pitch) &&
+                      isfinite(sample.roll) && isfinite(sample.yaw);
+    frame.pitch_deg = valid ? sample.pitch : NAN;
+    frame.roll_deg = valid ? sample.roll : NAN;
+    frame.yaw_deg = valid ? sample.yaw : NAN;
+    gate_solve(&sample);
     frame.sample_seq = sample.seq;
     frame.sample_ms = sample.ms;
-    frame.pitch_deg = frame.roll_deg = frame.yaw_deg = 0.0f;
-    frame.bearing_deg = (float)result.bearing_deg;
-    frame.field_norm = (float)result.field_norm;
-    frame.flags = result.flags;
-    frame.available = result.available;
     have_frame = 1;
 }
 

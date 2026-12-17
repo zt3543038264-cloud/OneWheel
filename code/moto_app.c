@@ -1,5 +1,5 @@
 #include "zf_common_headfile.h"
-#include "Estimation/Gate/gate.h"
+#include "Estimation/Gate/gate_navigation.h"
 #include "Estimation/Attitude/attitude.h"
 #include "HW_Drivers/IMU/imu.h"
 #include "HW_Drivers/TOF/tof.h"
@@ -23,11 +23,32 @@ enum {
     MOTO_ROLL_YAW_TEST,
     MOTO_MOTOR_TEST,
     MOTO_TILT,
-    MOTO_IMU_WAIT
+    MOTO_IMU_WAIT,
+    MOTO_GATE_NAV
 };
-static int motor_test_left, motor_test_right;
-static float yaw_zero;
 static volatile uint8 state, start_requested, stop_requested, physical_stop;
+static volatile float yaw_zero;
+static volatile gate_command_t nav_command;
+static gate_run_t nav_run;
+static volatile int32_t nav_forward;
+static void refresh_navigation(void)
+{
+    gate_observation_t g = {0};
+    gate_get(&g);
+    /* A left yaw increases the measured right-positive bearing. Resolve
+     * lateral error in the starting frame, independent of heading drift. */
+    if (state == MOTO_GATE_NAV) g.bearing_deg -= g.yaw_deg - yaw_zero;
+    const gate_command_t cmd = gate_command(&g);
+    const uint32 irq = interrupt_global_disable();
+    nav_command = cmd;
+    interrupt_global_enable(irq);
+}
+
+static uint8 nav_ready(uint32 now)
+{
+    return nav_command.usable && now - nav_command.sample_ms <= GATE_NAV_MAX_AGE_MS;
+}
+static int motor_test_left, motor_test_right;
 static volatile uint8 remote_mode, remote_seen, remote_has_cmd;
 static volatile float remote_roll_cmd, remote_pitch_cmd;
 static volatile uint32 remote_rx_ms;
@@ -48,14 +69,14 @@ static void clear_remote_unlocked(void)
 
 static uint8 mode_uses_roll(uint8 mode)
 {
-    return (uint8)(mode == MOTO_ACTIVE || mode == MOTO_ROLL_RATE_TEST ||
+    return (uint8)(mode == MOTO_GATE_NAV || mode == MOTO_ACTIVE || mode == MOTO_ROLL_RATE_TEST ||
                    mode == MOTO_ROLL_BAL_TEST || mode == MOTO_YAW_RATE_TEST ||
                    mode == MOTO_ROLL_YAW_TEST);
 }
 
 static uint8 mode_uses_pitch(uint8 mode)
 {
-    return (uint8)(mode == MOTO_ACTIVE || mode == MOTO_PITCH_RATE_TEST ||
+    return (uint8)(mode == MOTO_GATE_NAV || mode == MOTO_ACTIVE || mode == MOTO_PITCH_RATE_TEST ||
                    mode == MOTO_PITCH_BAL_TEST);
 }
 
@@ -66,7 +87,7 @@ static uint8 mode_is_rate_test(uint8 mode)
 
 static uint8 output_active(void)
 {
-    return (uint8)(state == MOTO_ACTIVE || state == MOTO_ROLL_RATE_TEST ||
+    return (uint8)(state == MOTO_GATE_NAV || state == MOTO_ACTIVE || state == MOTO_ROLL_RATE_TEST ||
                    state == MOTO_ROLL_BAL_TEST || state == MOTO_PITCH_RATE_TEST ||
                    state == MOTO_PITCH_BAL_TEST || state == MOTO_YAW_RATE_TEST ||
                    state == MOTO_ROLL_YAW_TEST || state == MOTO_MOTOR_TEST);
@@ -154,7 +175,10 @@ static void update_pose_1ms(void)
 void moto_sample_tick_1ms(void)
 {
     update_pose_1ms();
-    gate_capture_1ms();
+    /* Gate pitch is nose-up. Measured bearing - yaw is approximately constant. */
+    gate_capture_1ms(moto_angle_delta_deg(moto_parameter[MP_PITCH_ZERO], att.pitch),
+                     moto_angle_delta_deg(att.roll, moto_parameter[MP_ROLL_ZERO]),
+                     att.yaw, imu_phase == IMU_READY);
 }
 
 void moto_keys_tick_5ms(void)
@@ -169,6 +193,12 @@ void moto_encoder_tick_25ms(void)
     encoder_clear_count(MOTO_LEFT_ENC);
     encoder_clear_count(MOTO_RIGHT_ENC);
 
+    if (state == MOTO_GATE_NAV && nav_run.phase < NAV_HOLD)
+    {
+        /* Same polarity as the Pitch velocity feedback in PID.c. */
+        const int sum = encoder_left + encoder_right;
+        nav_forward += moto_parameter[MP_P_DIR] != 0.0f ? sum : -sum;
+    }
     const float speed_l = (float)(encoder_left * 40);
     const float speed_r = (float)(encoder_right * 40);
     const uint8 cur = state;
@@ -208,6 +238,11 @@ void moto_control_tick_2ms(void)
             {
                 moto_pid_reset();
                 yaw_zero = att.yaw;
+                if (requested == MOTO_GATE_NAV)
+                {
+                    nav_forward = 0;
+                    gate_start(&nav_run, gate_uptime_ms());
+                }
                 state=requested;
             }
         }
@@ -235,6 +270,13 @@ void moto_control_tick_2ms(void)
     }
     if (remote_has_cmd && (uint32)(gate_uptime_ms() - remote_rx_ms) >= MOTO_REMOTE_TIMEOUT_MS)
         clear_remote_unlocked();
+    if (state == MOTO_GATE_NAV)
+    {
+        gate_command_t cmd = nav_command;
+        gate_step(&nav_run, &cmd, gate_uptime_ms(), att.yaw - yaw_zero, att.yaw_rate, nav_forward);
+        const uint8 hold = nav_run.phase >= NAV_HOLD;
+        moto_pid_set_drive(MOTO_DRIVE_TILT, hold ? 0.0f : cmd.roll, hold ? 0.0f : cmd.pitch);
+    }
     float common = 0.0f;
     float differential = 0.0f;
     if (run_roll)
@@ -272,6 +314,9 @@ void moto_status_snapshot(moto_status_t *out)
     out->roll_rate=att.roll_rate; out->pitch_rate=att.pitch_rate; out->yaw_rate=att.yaw_rate;
     out->target_rate=moto_pid_target_rate();
     out->pitch_target_rate=moto_pid_pitch_target_rate();
+    out->nav_counts = nav_run.progress;
+    out->nav_peak = nav_run.peak;
+    out->nav_crossing = state == MOTO_GATE_NAV && nav_run.phase == NAV_CROSS;
     out->encoder_left=encoder_left; out->encoder_right=encoder_right;
     out->speed_left=encoder_left*40; out->speed_right=encoder_right*40;
     out->pwm_left=left_output.duty; out->pwm_right=right_output.duty;
@@ -292,6 +337,9 @@ void moto_status_snapshot(moto_status_t *out)
                state==MOTO_PITCH_BAL_TEST ? "PITCH BAL" :
                state==MOTO_YAW_RATE_TEST ? "YAW RATE" :
                state==MOTO_ROLL_YAW_TEST ? "ROLL+YAW" :
+               state==MOTO_GATE_NAV && nav_run.phase==NAV_PASSED ? "PASSED" :
+               state==MOTO_GATE_NAV && nav_run.phase==NAV_CROSS ? "CROSS" :
+               state==MOTO_GATE_NAV ? (nav_run.phase==NAV_HOLD ? "NAV HOLD" : "APPROACH") :
                state==MOTO_ACTIVE ? "DUAL R+P" :
                state==MOTO_TILT ? "TILT STOP" : "STOPPED";
     out->imu_state=imu_phase==IMU_READY ? "READY" : imu_phase==IMU_WARMING ? "WARMUP" :
@@ -340,7 +388,7 @@ uint8 moto_remote_drive_set(uint8 mode, float roll_cmd, float pitch_cmd, uint32 
         remote_has_cmd = (uint8)(fabsf(roll_cmd) > 1e-4f || fabsf(pitch_cmd) > 1e-4f);
         moto_pid_set_drive(mode, roll_cmd, pitch_cmd);
     }
-    else
+    else if (state != MOTO_GATE_NAV)
     {
         clear_remote_unlocked();
     }
@@ -367,6 +415,12 @@ static uint8 request_balance(uint8 mode)
     if (allowed) start_requested=mode;
     interrupt_global_enable(irq);
     return allowed;
+}
+
+uint8 moto_gate_nav_request(void)
+{
+    refresh_navigation();
+    return nav_ready(gate_uptime_ms()) && request_balance(MOTO_GATE_NAV);
 }
 
 uint8 moto_start_request(void)
@@ -528,6 +582,7 @@ void moto_app_poll(void)
 {
     const uint32 now = gate_uptime_ms();
     gate_poll();
+    if (state == MOTO_GATE_NAV) refresh_navigation();
     tof_poll(now);
     if (boot_phase == BOOT_WAIT_IMU)
     {
