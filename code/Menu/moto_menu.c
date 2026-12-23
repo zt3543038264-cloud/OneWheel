@@ -321,7 +321,7 @@ static void draw(uint32 now,uint8 redraw)
         const gate_command_t cmd = gate_command(&g);
         show_line(72,"Cross gate / 12s max",RGB565_YELLOW);
         show_columns(100,"State",RGB565_WHITE,s.state,RGB565_CYAN);
-        show_columns(120,"Gate",RGB565_WHITE,s.nav_crossing ? "IMU + ENC" : cmd.usable ? "READY" : "CHECK",
+        show_columns(120,"Gate",RGB565_WHITE,s.nav_crossing ? "IMU + ENC" : cmd.saturated ? "CLIPPED" : cmd.usable ? "READY" : "CHECK",
                      cmd.usable ? RGB565_GREEN : RGB565_YELLOW);
         if (g.available)
             (void)snprintf(line,sizeof(line),"B %+.1f deg   F %.2f",(double)g.bearing_deg,(double)g.field_norm);

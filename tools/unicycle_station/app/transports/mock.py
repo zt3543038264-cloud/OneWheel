@@ -90,6 +90,9 @@ class MockTransport:
                           0, 0, 0, 0, 0, 0, 0, 0, 0, flags]
                 if not self.faults or self.random.random() > .08:
                     self.append("run:" + ",".join(f"{v:.6g}" if i not in (0, 24) else str(int(v)) for i, v in enumerate(values)))
+                if self.index % 5 == 0 and "tof" in self.profile.channels:
+                    tof_mm = int(850 + 250 * math.sin(t * .6))
+                    self.append(f"tof:{ms},1,1,{tof_mm},{tof_mm},5,{self.index // 5}")
                 if self.index % 50 == 0 and "wdiag" in self.profile.channels:
                     self.append(f"wdiag:{ms},1,3,{self.index},{self.index},0,4,0,0,0,0,0,0")
             else:

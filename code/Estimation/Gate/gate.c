@@ -97,6 +97,22 @@ static void gate_solve(const gate_sample_t *sample)
     const float previous = frame.bearing_deg;
     const float dy = sample->yaw - frame.yaw_deg;
     const int resume = tracking && dt > 0u && dt <= 50u && fabsf(dy) <= 0.72f * dt + 1.0f;
+    /* Leave-one-coil-out fits on the same upright sweep. Row index is the
+     * clipped physical ADC. A clipped channel contributes zero weight. */
+    static const float partial_c[4][4] = {
+        {0, 6.61327f, -1.49014f, -0.72755f},
+        {-10.08144f, 0, 0.44528f, 0.82082f},
+        {-5.40870f, 0.84244f, 0, 0.40210f},
+        {-1.25f, 1.44022f, -0.22427f, 0}
+    };
+    static const float partial_s[4][4] = {
+        {0, -1.87863f, 1.37019f, -0.93874f},
+        {2.26963f, 0, 0.73304f, -1.33913f},
+        {2.90288f, 0.82403f, 0, -1.26857f},
+        {-0.96359f, -1.49554f, 0.88417f, 0}
+    };
+    unsigned clipped = 0, missing = 0;
+    float weights[4];
     float c = 0, s = 0, total = 0, signal = 0;
     tracking = 0;
     frame.available = 0;
@@ -105,18 +121,29 @@ static void gate_solve(const gate_sample_t *sample)
     for (unsigned i = 0; i < 4u; ++i)
     {
         const float v = fmaxf(0, sample->filtered[i] - floor_adc[i]);
-        const float weight = v * sqrtf(v);
         signal += v;
-        total += weight;
-        c += weight * cosine[i];
-        s += weight * sine[i];
-        if (sample->filtered[i] >= 3500.0f) frame.flags |= BC_SATURATED;
+        weights[i] = v * sqrtf(v);
+        if (sample->filtered[i] >= 3500.0f)
+        {
+            missing = i;
+            ++clipped;
+            weights[i] = 0;
+        }
     }
+    if (clipped) frame.flags |= BC_SATURATED;
     frame.field_norm = signal / 1000.0f;
     if (signal < 100.0f) frame.flags |= BC_NO_SIGNAL;
     if (!isfinite(frame.pitch_deg) || !isfinite(frame.roll_deg) || !isfinite(frame.yaw_deg))
         frame.flags |= BC_INPUT_BAD;
-    if (frame.flags) return;
+    if ((frame.flags & (BC_NO_SIGNAL | BC_INPUT_BAD)) || clipped > 1) return;
+    if (clipped && !resume) return;
+    for (unsigned i = 0; i < 4u; ++i)
+    {
+        total += weights[i];
+        c += weights[i] * (clipped ? partial_c[missing][i] : cosine[i]);
+        s += weights[i] * (clipped ? partial_s[missing][i] : sine[i]);
+    }
+    if (total < 1000.0f) return;
 
     if (signal < 2000 || signal > 5400 || fabsf(frame.pitch_deg) > 12 || fabsf(frame.roll_deg) > 10)
         frame.flags |= BC_EXTRAPOLATED;
@@ -139,7 +166,9 @@ static void gate_solve(const gate_sample_t *sample)
         /* A counterclockwise turn increases both IMU yaw and right-positive bearing. */
         const float predicted = previous + dy;
         const float error = remainderf(angle - predicted, 180.0f);
-        angle = predicted + error * dt / (40.0f + dt);
+        if (clipped && fabsf(error) > 25.0f) return;
+        const float time_constant = clipped ? 160.0f : 40.0f;
+        angle = predicted + error * dt / (time_constant + dt);
     }
     frame.bearing_deg = remainderf(angle, 180.0f);
     frame.available = 1;

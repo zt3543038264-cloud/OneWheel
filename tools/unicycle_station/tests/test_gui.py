@@ -128,9 +128,9 @@ def test_background_experiment_load_and_old_workspace_upgrade(qtapp):
         workspace["plots"]=[{"title":"Yaw","channels":["yaw_rate_target"],"seconds":10,"styles":{}}]
         workspace["overview_items"]=["flywheel_common_rpm","cam_state"]
         window.restore_workspace(workspace)
-        assert window.engine.profile.version=="2.7"
+        assert window.engine.profile.version=="2.8"
         assert window.task_page is None and window.route_page is None and window.remote_page is not None
-        assert "pwm_left" in window.overview.order and "cam_state" not in window.overview.order
+        assert "pwm_left" in window.overview.order and "tof_filt_mm" in window.overview.order and "cam_state" not in window.overview.order
         assert window.scope.panels[0][1].channels==["roll","roll_zero","roll_error"]
         demo=Path(__file__).parents[1]/"examples/demo_session/frames.jsonl"
         page=window.experiments

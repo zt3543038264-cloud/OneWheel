@@ -30,6 +30,8 @@ static volatile uint8 state, start_requested, stop_requested, physical_stop;
 static volatile float yaw_zero;
 static volatile gate_command_t nav_command;
 static gate_run_t nav_run;
+static uint8 nav_settling;
+static uint32 nav_unstable_ms;
 static volatile int32_t nav_forward;
 static void refresh_navigation(void)
 {
@@ -46,7 +48,7 @@ static void refresh_navigation(void)
 
 static uint8 nav_ready(uint32 now)
 {
-    return nav_command.usable && now - nav_command.sample_ms <= GATE_NAV_MAX_AGE_MS;
+    return nav_command.usable && !nav_command.saturated && now - nav_command.sample_ms <= GATE_NAV_MAX_AGE_MS;
 }
 static int motor_test_left, motor_test_right;
 static volatile uint8 remote_mode, remote_seen, remote_has_cmd;
@@ -241,7 +243,9 @@ void moto_control_tick_2ms(void)
                 if (requested == MOTO_GATE_NAV)
                 {
                     nav_forward = 0;
-                    gate_start(&nav_run, gate_uptime_ms());
+                    nav_settling = 1;
+                    nav_unstable_ms = gate_uptime_ms();
+                    gate_start(&nav_run, nav_unstable_ms);
                 }
                 state=requested;
             }
@@ -273,8 +277,27 @@ void moto_control_tick_2ms(void)
     if (state == MOTO_GATE_NAV)
     {
         gate_command_t cmd = nav_command;
-        gate_step(&nav_run, &cmd, gate_uptime_ms(), att.yaw - yaw_zero, att.yaw_rate, nav_forward);
-        const uint8 hold = nav_run.phase >= NAV_HOLD;
+        const uint32 now = gate_uptime_ms();
+        const float drift = att.yaw - yaw_zero;
+        if (nav_settling)
+        {
+            /* Let balance catch the vehicle before applying translation. */
+            if (!nav_ready(now) || roll_tilt > 5.0f || pitch_tilt > 5.0f ||
+                !(fabsf(att.yaw_rate) < 20.0f)) nav_unstable_ms = now;
+            if (!(fabsf(drift) <= 15.0f) || now - nav_run.start_ms >= 2000u)
+            {
+                nav_run.phase = NAV_HOLD;
+                nav_run.hold_reason = fabsf(drift) > 15.0f ? "HOLD YAW" : "HOLD START";
+                nav_settling = 0;
+            }
+            else if (now - nav_unstable_ms >= 250u)
+            {
+                nav_run.last_good_ms = nav_run.last_off_center_ms = nav_run.last_clear_ms = now;
+                nav_settling = 0;
+            }
+        }
+        if (!nav_settling) gate_step(&nav_run, &cmd, now, drift, att.yaw_rate, nav_forward);
+        const uint8 hold = nav_settling || nav_run.phase >= NAV_HOLD;
         moto_pid_set_drive(MOTO_DRIVE_TILT, hold ? 0.0f : cmd.roll, hold ? 0.0f : cmd.pitch);
     }
     float common = 0.0f;
@@ -337,9 +360,10 @@ void moto_status_snapshot(moto_status_t *out)
                state==MOTO_PITCH_BAL_TEST ? "PITCH BAL" :
                state==MOTO_YAW_RATE_TEST ? "YAW RATE" :
                state==MOTO_ROLL_YAW_TEST ? "ROLL+YAW" :
+               state==MOTO_GATE_NAV && nav_settling ? "SETTLE" :
                state==MOTO_GATE_NAV && nav_run.phase==NAV_PASSED ? "PASSED" :
                state==MOTO_GATE_NAV && nav_run.phase==NAV_CROSS ? "CROSS" :
-               state==MOTO_GATE_NAV ? (nav_run.phase==NAV_HOLD ? "NAV HOLD" : "APPROACH") :
+               state==MOTO_GATE_NAV ? (nav_run.phase==NAV_HOLD ? nav_run.hold_reason : "APPROACH") :
                state==MOTO_ACTIVE ? "DUAL R+P" :
                state==MOTO_TILT ? "TILT STOP" : "STOPPED";
     out->imu_state=imu_phase==IMU_READY ? "READY" : imu_phase==IMU_WARMING ? "WARMUP" :

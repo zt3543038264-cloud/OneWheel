@@ -26,7 +26,7 @@ static void draw_gate(void)
     else if (obs.flags & BC_STALE) status = "STALE";
     else if (fresh && !isfinite(obs.yaw_deg)) status = "IMU WAIT";
     else if (obs.flags & BC_NO_SIGNAL) status = "NO SIGNAL";
-    else if (fresh && (obs.flags & BC_SATURATED)) status = "SATURATED";
+    else if (fresh && (obs.flags & BC_SATURATED)) status = obs.available ? "3 COILS" : "SATURATED";
     else if (fresh && (obs.flags & BC_FIELD_INCOHERENT)) status = "POOR FIT";
     else if (fresh && !obs.available) status = "INVALID";
     else if (fresh && (obs.flags & BC_EXTRAPOLATED)) status = "OUT RANGE";

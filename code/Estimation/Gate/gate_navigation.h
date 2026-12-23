@@ -12,7 +12,7 @@ typedef struct {
     uint32_t sample_ms;
     float roll, pitch;
     float field;
-    uint8_t usable, aligned, fresh, saturated, at_edge;
+    uint8_t usable, aligned, fresh, saturated, at_edge, recovered;
 } gate_command_t;
 
 /* The envelope is ambiguous by 180 degrees. Start with the gate in front.
@@ -25,22 +25,34 @@ static inline gate_command_t gate_command(const gate_observation_t *g)
     cmd.field = g->field_norm;
     cmd.saturated = (g->flags & BC_SATURATED) != 0;
     cmd.at_edge = cmd.saturated || cmd.field >= 10.0f;
+    cmd.recovered = !cmd.saturated;
     for (unsigned i = 0; i < 4u; ++i)
+    {
         if (g->filtered[i] >= 3300.0f) cmd.at_edge = 1;
+        if (g->filtered[i] >= 3350.0f) cmd.recovered = 0;
+    }
     cmd.fresh = g->age_ms <= GATE_NAV_MAX_AGE_MS && isfinite(g->yaw_deg) &&
                 fabsf(g->pitch_deg) <= 12.0f && fabsf(g->roll_deg) <= 10.0f &&
                 isfinite(cmd.field) &&
                 !(g->flags & (BC_STALE | BC_INPUT_BAD));
     const float offset = fabsf(g->bearing_deg);
-    if (!cmd.fresh || !g->available || (g->flags & ~(uint32_t)BC_EXTRAPOLATED) ||
+    if (!cmd.fresh || !g->available || (g->flags & ~(uint32_t)(BC_EXTRAPOLATED | BC_SATURATED)) ||
         !(offset <= 55.0f) || cmd.field < 2.0f)
         return cmd;
 
-    const float lateral = fminf(1.2f, 0.05f * fmaxf(0.0f, offset - 8.0f));
-    /* Live translation test: a right-side gate needs positive roll offset.
-     * Keep the heading correction independent of translation polarity. */
-    cmd.roll = g->bearing_deg > 0 ? lateral : -lateral;
-    cmd.pitch = fminf(1.0f, fmaxf(0.0f, (30.0f - offset) / 20.0f));
+    /* Lateral stays gentle: wider deadband and lower gain/cap so centering
+     * does not excite roll/yaw. Match remote A/D: left is positive roll,
+     * right is negative. */
+    const float lateral = fminf(0.6f, 0.03f * fmaxf(0.0f, offset - 10.0f));
+    cmd.roll = g->bearing_deg > 0 ? -lateral : lateral;
+    /* Longitudinal is more open: start driving forward from farther off-axis
+     * and allow larger tilt authority. */
+    cmd.pitch = fminf(1.5f, fmaxf(0.0f, (45.0f - offset) / 25.0f));
+    if (cmd.saturated)
+    {
+        cmd.roll *= 0.5f;
+        cmd.pitch *= 0.5f;
+    }
     cmd.aligned = offset <= 8.0f;
     cmd.usable = 1;
     return cmd;
@@ -62,6 +74,7 @@ typedef struct {
     uint32_t speed_ms;
     float forward_cps;
     uint8_t phase, centered, near_seen;
+    const char *hold_reason;
 } gate_run_t;
 
 static inline void gate_start(gate_run_t *run, uint32_t now)
@@ -75,7 +88,8 @@ static inline void gate_cross_step(gate_run_t *run, gate_command_t *cmd,
                                    uint32_t now, int32_t forward)
 {
     cmd->roll = 0;
-    /* Limit forward lean as the average wheel speed approaches 120 counts/s. */
+    /* More open longitudinal authority while crossing: regulate against
+     * 200 counts/s and allow backward tilt to brake when overspeeding. */
     const uint32_t elapsed = now - run->speed_ms;
     if (elapsed >= 100u)
     {
@@ -83,11 +97,12 @@ static inline void gate_cross_step(gate_run_t *run, gate_command_t *cmd,
         run->speed_origin = forward;
         run->speed_ms = now;
     }
-    cmd->pitch = fminf(0.8f, fmaxf(0.0f, (120.0f - run->forward_cps) * 0.01f));
+    cmd->pitch = fminf(1.5f, fmaxf(-0.6f, (200.0f - run->forward_cps) * 0.01f));
     if (cmd->field >= 1.0f) run->last_signal_ms = now;
     if (now - run->last_signal_ms >= GATE_BAD_MS || now - run->cross_ms >= GATE_CROSS_MS)
     {
         run->phase = NAV_HOLD;
+        run->hold_reason = now - run->last_signal_ms >= GATE_BAD_MS ? "HOLD SIGNAL" : "HOLD CROSS";
         return;
     }
 
@@ -103,10 +118,10 @@ static inline void gate_cross_step(gate_run_t *run, gate_command_t *cmd,
     }
     run->progress = forward - run->near_origin;
     run->peak = fmaxf(run->peak, cmd->field);
-    if (cmd->field > 0.75f * run->peak || cmd->field < 1.0f ||
+    if (!cmd->recovered || cmd->field > 0.75f * run->peak || cmd->field < 1.0f ||
         run->progress < GATE_MIN_PROGRESS)
         run->last_high_ms = now;
-    if (now - run->last_high_ms >= 150u) run->phase = NAV_PASSED;
+    if (now - run->last_high_ms >= 250u) run->phase = NAV_PASSED;
 }
 
 static inline void gate_step(gate_run_t *run, gate_command_t *cmd, uint32_t now,
@@ -118,6 +133,10 @@ static inline void gate_step(gate_run_t *run, gate_command_t *cmd, uint32_t now,
         !(fabsf(drift) <= 15.0f) || !isfinite(yaw_rate))
     {
         run->phase = NAV_HOLD;
+        if (now - cmd->sample_ms > GATE_NAV_MAX_AGE_MS) run->hold_reason = "HOLD STALE";
+        else if (!cmd->fresh) run->hold_reason = "HOLD POSE";
+        else if (now - run->start_ms >= GATE_NAV_DURATION_MS) run->hold_reason = "HOLD TIME";
+        else run->hold_reason = "HOLD YAW";
         return;
     }
     if (run->phase == NAV_APPROACH)
@@ -143,6 +162,7 @@ static inline void gate_step(gate_run_t *run, gate_command_t *cmd, uint32_t now,
             if (gap >= GATE_BAD_MS)
             {
                 run->phase = NAV_HOLD;
+                run->hold_reason = cmd->saturated ? "HOLD CLIP" : "HOLD ANGLE";
                 return;
             }
             /* Coast through a brief fit failure. Never steer from clipped ADC. */
@@ -161,8 +181,5 @@ static inline void gate_step(gate_run_t *run, gate_command_t *cmd, uint32_t now,
         }
     }
     if (run->phase == NAV_CROSS) gate_cross_step(run, cmd, now, forward);
-    /* Keep the initial heading, independently of the gate angle. */
-    const float correction = fmaxf(-0.6f, fminf(0.6f, 0.06f * drift + 0.012f * yaw_rate));
-    cmd->roll = fmaxf(-1.2f, fminf(1.2f, cmd->roll - correction));
 }
 #endif

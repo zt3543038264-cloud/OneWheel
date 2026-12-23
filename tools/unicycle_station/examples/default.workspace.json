@@ -6,7 +6,7 @@
     "kind": "device_profile",
     "id": "tc264_unicycle",
     "name": "TC264D V2.6 后轮独立平衡摩托（福莱轮）",
-    "version": "2.7",
+    "version": "2.8",
     "protocol_plugin": "firewater_v1",
     "supports_configuration": true,
     "features": {
@@ -330,6 +330,43 @@
           "name": "wdiag_wait2_max",
           "label": "等待2最大",
           "unit": "ms"
+        }
+      ],
+      "tof": [
+        {
+          "name": "tof_uptime",
+          "label": "ToF 时间",
+          "unit": "ms"
+        },
+        {
+          "name": "tof_init",
+          "label": "ToF 初始化",
+          "unit": ""
+        },
+        {
+          "name": "tof_valid",
+          "label": "ToF 有效",
+          "unit": ""
+        },
+        {
+          "name": "tof_raw_mm",
+          "label": "ToF 最近原始",
+          "unit": "mm"
+        },
+        {
+          "name": "tof_filt_mm",
+          "label": "ToF 最近滤波",
+          "unit": "mm"
+        },
+        {
+          "name": "tof_min_zone",
+          "label": "ToF 最近分区",
+          "unit": ""
+        },
+        {
+          "name": "tof_seq",
+          "label": "ToF 序号",
+          "unit": ""
         }
       ]
     },
@@ -972,7 +1009,8 @@
       "imu_state",
       "att_state",
       "mcu_tx_drop",
-      "param_revision"
+      "param_revision",
+      "tof_filt_mm"
     ],
     "safety_rules": {
       "remote_start": false,
@@ -1110,6 +1148,11 @@
         "telemetry_lost",
         "wdiag_gap_max",
         "wdiag_errors"
+      ],
+      "ToF 测距": [
+        "tof_filt_mm",
+        "tof_raw_mm",
+        "tof_valid"
       ]
     },
     "default_plot_channels": {
@@ -1186,6 +1229,14 @@
       "wdiag_ready": {
         "0": "未就绪",
         "1": "就绪"
+      },
+      "tof_init": {
+        "0": "未就绪",
+        "1": "就绪"
+      },
+      "tof_valid": {
+        "0": "无效",
+        "1": "有效"
       }
     },
     "bit_labels": {
@@ -1248,7 +1299,7 @@
       ],
       "follow": true,
       "auto_y": true,
-      "dock_name": "plot_94a08f6627d04ab883387eadcb6bf52f"
+      "dock_name": "plot_fdc5d9d738644453a5847dacd5ddc4e4"
     },
     {
       "title": "Pitch 平衡环",
@@ -1271,11 +1322,11 @@
       ],
       "follow": true,
       "auto_y": true,
-      "dock_name": "plot_ceeb392b96de478f90325ae614b70857"
+      "dock_name": "plot_a7393f408c4340f5b4d3b9c9267c68fb"
     }
   ],
   "plot_layout": {
-    "docks": "AAAA/wAAAAD9AAAAAQAAAAMAAAAAAAAAAPwBAAAAAfwAAAAA/////wAAA14A/////AIAAAAC+wAAAEoAcABsAG8AdABfADkANABhADAAOABmADYANgAyADcAZAAwADQAYQBiADgAOAAzADMAOAA3AGUAYQBkAGMAYgA2AGIAZgA1ADIAZgEAAAAA/////wAAAQ0A////+wAAAEoAcABsAG8AdABfAGMAZQBlAGIAMwA5ADIAYgA5ADYAZABlADQANwA4AGYAOQAwADMAMgA1AGEAZQA2ADEANABiADcAMAA4ADUANwEAAAAA/////wAAAQ0A////AAAAAAAAAAAAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
+    "docks": "AAAA/wAAAAD9AAAAAQAAAAMAAAAAAAAAAPwBAAAAAfwAAAAA/////wAAA14A/////AIAAAAC+wAAAEoAcABsAG8AdABfAGYAZABjADUAZAA5AGQANwAzADgANgA0ADQANAA1ADMAYQA1ADgANAA3AGQAYQBjAGQANQBkAGQAYwA0AGUANAEAAAAA/////wAAAQ0A////+wAAAEoAcABsAG8AdABfAGEANwAzADkAMwBmADQAMAA4AGMANAAzADQAMABmADUAYgA0AGQAMwBiADkAYwA5ADIANgA3AGMANgA4AGYAYgEAAAAA/////wAAAQ0A////AAAAAAAAAAAAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
     "linked": true,
     "channel_order": []
   },
@@ -1371,7 +1422,8 @@
     "imu_state",
     "att_state",
     "mcu_tx_drop",
-    "param_revision"
+    "param_revision",
+    "tof_filt_mm"
   ],
   "overview_items": [
     "att_roll",
@@ -1398,7 +1450,8 @@
     "imu_state",
     "att_state",
     "mcu_tx_drop",
-    "param_revision"
+    "param_revision",
+    "tof_filt_mm"
   ],
   "workbenches": [
     {

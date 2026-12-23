@@ -122,6 +122,14 @@ int main(void) {
     assert(gate_get(&out) && out.available && fabs(out.bearing_deg + 24) < 1);
     assert(out.pitch_deg == pitch && out.roll_deg == roll && out.yaw_deg == yaw);
     assert(out.raw[2] == (unsigned)(adc[2]+0.5));
+    advance(10);
+    adc[0]=3550;
+    sample(adc, 15);
+    assert(gate_get(&out) && out.available && (out.flags & BC_SATURATED));
+    advance(10);
+    adc[1]=3550;
+    sample(adc, 15);
+    assert(gate_get(&out) && !out.available && (out.flags & BC_SATURATED));
     valid = 0;
     advance(10);
     sample(adc, 15);
@@ -221,10 +229,14 @@ static gate_command_t tick(unsigned ms, float bearing, float field, unsigned fla
 int main(void)
 {
     gate_start(&run, 0);
-    assert(tick(0, -20, 4, 0, 0).roll < 0);
+    gate_command_t cmd0 = tick(0, -20, 4, 0, 0);
+    const float full = cmd0.roll;
+    assert(full > 0.29f && full < 0.31f); /* conservative lateral: 0.03*(20-10) */
+    assert(cmd0.pitch > 0.99f && cmd0.pitch < 1.01f); /* open forward: (45-20)/25 */
+    assert(tick(2, -20, 6, BC_SATURATED, 0).roll == 0.5f * full);
     tick(10, NAN, 5, BC_FIELD_INCOHERENT, 0);
     assert(run.phase == NAV_APPROACH);
-    assert(tick(20, 20, 6, BC_EXTRAPOLATED, 0).roll > 0);
+    assert(tick(20, 20, 6, BC_EXTRAPOLATED, 0).roll < 0);
     for (unsigned t=30; t<=200; t+=10) tick(t, 2, 6.5f, BC_EXTRAPOLATED, 0);
     assert(run.centered && run.phase == NAV_APPROACH);
     for (unsigned t=210; t<=1300; t+=10) {
@@ -241,6 +253,12 @@ int main(void)
         assert(run.phase == NAV_CROSS);
     }
     tick(1760, NAN, 9, BC_SATURATED, 12);
+    assert(run.phase == NAV_CROSS);
+    for (unsigned t=1770; t<2010; t+=10) {
+        tick(t, NAN, 9, BC_FIELD_INCOHERENT, 12);
+        assert(run.phase == NAV_CROSS);
+    }
+    tick(2010, 0, 9, BC_EXTRAPOLATED, 12);
     assert(run.phase == NAV_PASSED);
 
     gate_start(&run, 2000);
@@ -252,8 +270,34 @@ int main(void)
 
     gate_start(&run, 0);
     gate_command_t c = tick(0, 0, 4, 0, 0);
+    c.roll = -0.1f;
+    gate_step(&run, &c, 2, -4, -20, 0);
+    assert(c.roll == -0.1f);
+    c.roll = 0.1f;
+    gate_step(&run, &c, 4, 4, 20, 0);
+    assert(c.roll == 0.1f);
     gate_step(&run, &c, 81, 0, 0, 0);
     assert(run.phase == NAV_HOLD);
+
+    gate_observation_t probe = {0};
+    probe.field_norm = 4; probe.available = 1; probe.bearing_deg = 30;
+    gate_command_t open = gate_command(&probe);
+    assert(open.roll < -0.59f && open.roll > -0.61f); /* lateral capped at 0.6 */
+    assert(open.pitch > 0.59f && open.pitch < 0.61f);
+    probe.bearing_deg = 9;
+    assert(gate_command(&probe).roll == 0); /* 10 deg lateral deadband */
+    probe.bearing_deg = 50;
+    assert(gate_command(&probe).pitch == 0);
+
+    gate_start(&run, 3000);
+    tick(3000, -20, 4, 0, 0);
+    for (unsigned t=3010; t<=3200; t+=10) tick(t, 2, 6.5f, BC_EXTRAPOLATED, 0);
+    assert(run.centered);
+    for (unsigned t=3210; t<=3300; t+=10) tick(t, NAN, 13.3f, BC_SATURATED, 0);
+    assert(run.phase == NAV_CROSS);
+    for (unsigned t=3310; t<=3420; t+=10) tick(t, NAN, 13.3f, BC_SATURATED, 0);
+    gate_command_t fast = tick(3450, NAN, 13.3f, BC_SATURATED, 60);
+    assert(run.phase == NAV_CROSS && fast.pitch < 0); /* backward tilt brakes */
     return 0;
 }
 """)

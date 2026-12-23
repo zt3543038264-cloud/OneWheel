@@ -9,10 +9,10 @@ static int16 r10h_signed16(const uint8 *p)
 
 static uint8 r10h_read_body(void)
 {
-    /* Register order is sensor X/Y/Z. The body mapping is Y/Z/X. */
+    /* Register order is sensor X/Y/Z, matching body X/Y/Z under flat mounting. */
     static const char saturated_axis[6][21] = {
-        "IMU SATURATED GYRO Y", "IMU SATURATED GYRO Z", "IMU SATURATED GYRO X",
-        "IMU SATURATED ACC Y", "IMU SATURATED ACC Z", "IMU SATURATED ACC X"
+        "IMU SATURATED GYRO X", "IMU SATURATED GYRO Y", "IMU SATURATED GYRO Z",
+        "IMU SATURATED ACC X", "IMU SATURATED ACC Y", "IMU SATURATED ACC Z"
     };
     uint8 bytes[12], j, all_ff=1, acc_zero=1, sat_gyro=0, sat_acc=0;
     const char *reason = "IMU INVALID SAMPLE";

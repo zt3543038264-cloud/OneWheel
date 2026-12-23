@@ -74,11 +74,12 @@ uint8 imu_get_saturation_raw(int16 out[6])
 static void imu_sensor_to_body(float sx, float sy, float sz,
                                float *bx, float *by, float *bz)
 {
-    /* 后轮立姿安装（相对平放绕车体 Y 轴旋转 +90°，避开 Pitch = -90° 万向节死锁）：
-     * 保持 Pitch 轴与方向不变，立在后轮上时重力落在 +bz（Roll/Pitch ≈ 0°）。 */
-    *bx = -sz;                             // 车体 X：左右倾，对应 Roll
-    *by = -(float)s_forward_dir * sx;      // 车体 Y：前后倾，对应 Pitch
-    *bz =  (float)s_forward_dir * sy;      // 车体 Z：航向，对应 Yaw
+    /* 平放安装（2026-12-20 实测标定：+sz 朝上、+sx 朝车尾、+sy 朝车右）：
+     * 直立时重力落在 +bz（Roll/Pitch ≈ 0°），左倾 Roll>0，后仰 Pitch>0，逆时针 Yaw>0。 */
+    (void)s_forward_dir;
+    *bx = sx;                              // 车体 X：朝车尾，左右倾对应 Roll（左倾为正）
+    *by = sy;                              // 车体 Y：朝车右，前后倾对应 Pitch（后仰为正）
+    *bz = sz;                              // 车体 Z：朝正上，航向对应 Yaw（逆时针为正）
 }
 
 #if (IMU660RB_USE_SOFT_IIC == 0)
