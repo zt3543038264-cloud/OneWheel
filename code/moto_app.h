@@ -1,6 +1,7 @@
 #ifndef MOTO_APP_H
 #define MOTO_APP_H
 #include "zf_common_typedef.h"
+#include "Estimation/TOF/tof_avoid.h"
 
 #define MOTO_JOG_PWM_LIMIT 3000
 
@@ -30,12 +31,14 @@ typedef struct {
 } moto_remote_status_t;
 
 void moto_status_snapshot(moto_status_t *out);
+void moto_tof_avoid_snapshot(tof_avoid_command_t *out);
 void moto_remote_status_snapshot(uint32 now_ms, moto_remote_status_t *out);
 uint8 moto_remote_drive_set(uint8 mode, float roll_cmd, float pitch_cmd, uint32 now_ms);
 void moto_remote_drive_clear(void);
 uint8 moto_stopped(void);
 uint8 moto_start_request(void);
 uint8 moto_gate_nav_request(void);
+uint8 moto_tof_avoid_request(void);
 uint8 moto_roll_rate_test_request(void);
 uint8 moto_roll_balance_test_request(void);
 uint8 moto_pitch_rate_test_request(void);

@@ -14,10 +14,10 @@
 #include <stdio.h>
 
 enum { PAGE_ROOT, PAGE_PID, PAGE_ROLL_PID, PAGE_PITCH_PID, PAGE_YAW_PID, PAGE_ZERO,
-       PAGE_ATTITUDE, PAGE_MOTOR, PAGE_GATE, PAGE_NAV, PAGE_WIFI, PAGE_STORAGE };
+       PAGE_ATTITUDE, PAGE_MOTOR, PAGE_GATE, PAGE_NAV, PAGE_TOF_AVOID, PAGE_WIFI, PAGE_STORAGE };
 enum { ACT_BALANCE, ACT_ROLL_RATE, ACT_ROLL_BAL, ACT_PITCH_RATE, ACT_PITCH_BAL,
        ACT_YAW_RATE, ACT_ROLL_YAW, ACT_MOTOR_LEFT, ACT_MOTOR_RIGHT, ACT_MOTOR_BOTH,
-       ACT_GATE_NAV, ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI, ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
+       ACT_GATE_NAV, ACT_TOF_AVOID, ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI, ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
 /* IPS200 in portrait, 240 x 320 with 8 x 16 characters. */
 #define UI_COLUMNS     30u
 #define UI_CHAR_WIDTH   8u
@@ -131,8 +131,11 @@ void moto_menu_init(void)
     action(root,"Start balance",ACT_BALANCE);
     Menu_Item *pid=folder(root,"PID",PAGE_PID);
     Menu_Item *roll_pid=folder(pid,"Roll",PAGE_ROLL_PID);
-    for (unsigned i=MP_RATE_KP;i<=MP_PWM_LIMIT;++i) item_param(roll_pid,i);
-    for (unsigned i=MP_ANGLE_KP;i<=MP_ANGLE_BREAK;++i) item_param(roll_pid,i);
+    item_param(roll_pid,MP_RATE_KP);
+    item_param(roll_pid,MP_RATE_KI);
+    item_param(roll_pid,MP_PWM_LIMIT);
+    item_param(roll_pid,MP_ANGLE_KP);
+    item_param(roll_pid,MP_ANGLE_KD);
     item_param(roll_pid,MP_R_VEL_KP);
     item_param(roll_pid,MP_R_VEL_KI);
     action(roll_pid,"Rate Test",ACT_ROLL_RATE);
@@ -142,7 +145,12 @@ void moto_menu_init(void)
     add_back(roll_pid);
 
     Menu_Item *pitch_pid=folder(pid,"Pitch",PAGE_PITCH_PID);
-    for (unsigned i=MP_P_RATE_KP;i<=MP_P_DIR;++i) item_param(pitch_pid,i);
+    item_param(pitch_pid,MP_P_RATE_KP);
+    item_param(pitch_pid,MP_P_RATE_KI);
+    item_param(pitch_pid,MP_P_PWM_LIMIT);
+    item_param(pitch_pid,MP_P_ANGLE_KP);
+    item_param(pitch_pid,MP_P_ANGLE_KD);
+    item_param(pitch_pid,MP_P_DIR);
     item_param(pitch_pid,MP_P_VEL_KP);
     item_param(pitch_pid,MP_P_VEL_KI);
     action(pitch_pid,"Rate Test",ACT_PITCH_RATE);
@@ -150,14 +158,6 @@ void moto_menu_init(void)
     action(pitch_pid,"Dual Balance",ACT_BALANCE);
     action(pitch_pid,"Save to Flash",ACT_SAVE);
     add_back(pitch_pid);
-
-    Menu_Item *yaw_pid=folder(pid,"Yaw",PAGE_YAW_PID);
-    item_param(yaw_pid,MP_YAW_RATE_K);
-    item_param(yaw_pid,MP_YAW_ANG_K);
-    action(yaw_pid,"Rate Test",ACT_YAW_RATE);
-    action(yaw_pid,"Roll+Yaw Test",ACT_ROLL_YAW);
-    action(yaw_pid,"Save to Flash",ACT_SAVE);
-    add_back(yaw_pid);
 
     action(pid,"Save to Flash",ACT_SAVE);
     add_back(pid);
@@ -184,6 +184,9 @@ void moto_menu_init(void)
     Menu_Item *nav=folder(root,"Gate Nav",PAGE_NAV);
     action(nav,"Start slide + forward",ACT_GATE_NAV);
     add_back(nav);
+    Menu_Item *tof_nav=folder(root,"ToF Avoid",PAGE_TOF_AVOID);
+    action(tof_nav,"Start cruise + avoid",ACT_TOF_AVOID);
+    add_back(tof_nav);
     Menu_Item *wifi=folder(root,"WiFi SPI",PAGE_WIFI);
     action(wifi,"Connect / Disconnect",ACT_WIFI);
     add_back(wifi);
@@ -269,7 +272,6 @@ static void draw(uint32 now,uint8 redraw)
         break;
     case PAGE_PID:
         show_columns(165,"Default",RGB565_WHITE,"Dual (R+P)",RGB565_CYAN);
-        show_columns(185,"Yaw Loop",RGB565_WHITE,"OFF (Yaw page)",RGB565_GRAY);
         show_columns(252,"State",RGB565_WHITE,s.state,s.active?RGB565_GREEN:RGB565_GRAY);
         break;
     case PAGE_ROLL_PID:
@@ -335,6 +337,31 @@ static void draw(uint32 now,uint8 redraw)
         (void)snprintf(line,sizeof(line),"Peak %.2f   Sum %+d",(double)s.nav_peak,s.nav_counts);
         show_line(218,line,RGB565_CYAN);
         show_line(240,"HOLD = balance only",RGB565_GRAY);
+        break;
+    }
+    case PAGE_TOF_AVOID:
+    {
+        tof_avoid_command_t a;
+        moto_tof_avoid_snapshot(&a);
+        const char *dir = a.steer_dir > 0 ? "RIGHT" : a.steer_dir < 0 ? "LEFT" : "CENTER";
+        show_line(72,"ToF avoid / preset dir",RGB565_YELLOW);
+        show_columns(100,"State",RGB565_WHITE,s.state,RGB565_CYAN);
+        show_columns(120,"ToF",RGB565_WHITE,tof_avoid_phase_text(a.phase),
+                     a.phase==TOF_AVOID_CLEAR ? RGB565_GREEN :
+                     a.phase==TOF_AVOID_BLOCKED ? RGB565_RED : RGB565_YELLOW);
+        (void)snprintf(line,sizeof(line),"C %4u %4u %4u %4u",
+                       (unsigned)(a.col_mm[0] > 4000u ? 0u : a.col_mm[0]),
+                       (unsigned)(a.col_mm[1] > 4000u ? 0u : a.col_mm[1]),
+                       (unsigned)(a.col_mm[2] > 4000u ? 0u : a.col_mm[2]),
+                       (unsigned)(a.col_mm[3] > 4000u ? 0u : a.col_mm[3]));
+        show_line(144,line,RGB565_WHITE);
+        show_line(172,s.active ? "Drive offsets (deg)" : "Preview offsets (deg)",RGB565_CYAN);
+        (void)snprintf(line,sizeof(line),"R %+.2f   P %+.2f",
+                       (double)(s.active ? moto_pid_roll_cmd_deg() : a.roll_deg),
+                       (double)(s.active ? moto_pid_pitch_cmd_deg() : a.pitch_deg));
+        show_line(192,line,RGB565_WHITE);
+        show_columns(218,"Steer",RGB565_WHITE,dir,RGB565_CYAN);
+        show_line(240,"0=CLEAR >4m  R+=Right",RGB565_GRAY);
         break;
     }
     case PAGE_GATE:
@@ -404,6 +431,9 @@ static void run_action(uint8 id,uint32 now)
     {
     case ACT_GATE_NAV:
         message(moto_gate_nav_request() ? "NAV REQUESTED" : "CHECK GATE / IMU",now);
+        break;
+    case ACT_TOF_AVOID:
+        message(moto_tof_avoid_request() ? "TOF AVOID REQUESTED" : "CHECK TOF / IMU",now);
         break;
     case ACT_BALANCE:
         start_test(moto_start_request(),"DUAL R+P REQUESTED",now);

@@ -214,6 +214,18 @@ static void tof_grid(unsigned seq, uint32 now)
         (unsigned)t.zone_mm[12], (unsigned)t.zone_mm[13], (unsigned)t.zone_mm[14], (unsigned)t.zone_mm[15]);
 }
 
+static void tof_avoid_rsp(unsigned seq)
+{
+    tof_avoid_command_t a;
+    moto_tof_avoid_snapshot(&a);
+    (void)push_line(0,
+        "rsp:%u,ok,tof_avoid,%u,%u,%d,%u,%u,%u,%u,%.2f,%.2f\n",
+        seq, (unsigned)a.fresh, (unsigned)a.phase, (int)a.steer_dir,
+        (unsigned)a.col_mm[0], (unsigned)a.col_mm[1],
+        (unsigned)a.col_mm[2], (unsigned)a.col_mm[3],
+        (double)a.roll_deg, (double)a.pitch_deg);
+}
+
 static void imu_status(unsigned seq)
 {
     const uint32 irq = interrupt_global_disable();
@@ -335,6 +347,7 @@ static void execute(char *line, uint32 now)
     }
     else if (count == 2u && !strcmp(field[0], "tof_status")) tof_status(seq, now);
     else if (count == 2u && !strcmp(field[0], "tof_grid")) tof_grid(seq, now);
+    else if (count == 2u && !strcmp(field[0], "tof_avoid")) tof_avoid_rsp(seq);
     else if (count == 2u && !strcmp(field[0], "imu_status")) imu_status(seq);
     else if (count == 2u && !strcmp(field[0], "imu_fault_raw")) imu_fault_raw(seq);
     else if (count == 2u && !strcmp(field[0], "remote")) remote_status(seq, now);

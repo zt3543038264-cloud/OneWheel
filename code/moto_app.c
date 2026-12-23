@@ -24,7 +24,8 @@ enum {
     MOTO_MOTOR_TEST,
     MOTO_TILT,
     MOTO_IMU_WAIT,
-    MOTO_GATE_NAV
+    MOTO_GATE_NAV,
+    MOTO_TOF_AVOID
 };
 static volatile uint8 state, start_requested, stop_requested, physical_stop;
 static volatile float yaw_zero;
@@ -33,6 +34,19 @@ static gate_run_t nav_run;
 static uint8 nav_settling;
 static uint32 nav_unstable_ms;
 static volatile int32_t nav_forward;
+static tof_avoid_state_t tof_avoid_state;
+static volatile tof_avoid_command_t tof_avoid_cmd;
+
+static void refresh_tof_avoid(uint32 now)
+{
+    tof_snapshot_t t;
+    tof_get(&t, now);
+    const tof_avoid_command_t cmd =
+        tof_avoid_step(&tof_avoid_state, &t, now, TOF_AVOID_BASE_PITCH_DEG, 0u);
+    const uint32 irq = interrupt_global_disable();
+    tof_avoid_cmd = cmd;
+    interrupt_global_enable(irq);
+}
 static void refresh_navigation(void)
 {
     gate_observation_t g = {0};
@@ -71,15 +85,15 @@ static void clear_remote_unlocked(void)
 
 static uint8 mode_uses_roll(uint8 mode)
 {
-    return (uint8)(mode == MOTO_GATE_NAV || mode == MOTO_ACTIVE || mode == MOTO_ROLL_RATE_TEST ||
-                   mode == MOTO_ROLL_BAL_TEST || mode == MOTO_YAW_RATE_TEST ||
-                   mode == MOTO_ROLL_YAW_TEST);
+    return (uint8)(mode == MOTO_GATE_NAV || mode == MOTO_TOF_AVOID || mode == MOTO_ACTIVE ||
+                   mode == MOTO_ROLL_RATE_TEST || mode == MOTO_ROLL_BAL_TEST ||
+                   mode == MOTO_YAW_RATE_TEST || mode == MOTO_ROLL_YAW_TEST);
 }
 
 static uint8 mode_uses_pitch(uint8 mode)
 {
-    return (uint8)(mode == MOTO_GATE_NAV || mode == MOTO_ACTIVE || mode == MOTO_PITCH_RATE_TEST ||
-                   mode == MOTO_PITCH_BAL_TEST);
+    return (uint8)(mode == MOTO_GATE_NAV || mode == MOTO_TOF_AVOID || mode == MOTO_ACTIVE ||
+                   mode == MOTO_PITCH_RATE_TEST || mode == MOTO_PITCH_BAL_TEST);
 }
 
 static uint8 mode_is_rate_test(uint8 mode)
@@ -89,10 +103,11 @@ static uint8 mode_is_rate_test(uint8 mode)
 
 static uint8 output_active(void)
 {
-    return (uint8)(state == MOTO_GATE_NAV || state == MOTO_ACTIVE || state == MOTO_ROLL_RATE_TEST ||
-                   state == MOTO_ROLL_BAL_TEST || state == MOTO_PITCH_RATE_TEST ||
-                   state == MOTO_PITCH_BAL_TEST || state == MOTO_YAW_RATE_TEST ||
-                   state == MOTO_ROLL_YAW_TEST || state == MOTO_MOTOR_TEST);
+    return (uint8)(state == MOTO_GATE_NAV || state == MOTO_TOF_AVOID || state == MOTO_ACTIVE ||
+                   state == MOTO_ROLL_RATE_TEST || state == MOTO_ROLL_BAL_TEST ||
+                   state == MOTO_PITCH_RATE_TEST || state == MOTO_PITCH_BAL_TEST ||
+                   state == MOTO_YAW_RATE_TEST || state == MOTO_ROLL_YAW_TEST ||
+                   state == MOTO_MOTOR_TEST);
 }
 enum { IMU_START_FAILED, IMU_CALIBRATING, IMU_WARMING, IMU_READY, IMU_FAILED };
 static volatile uint8 imu_phase;
@@ -300,6 +315,12 @@ void moto_control_tick_2ms(void)
         const uint8 hold = nav_settling || nav_run.phase >= NAV_HOLD;
         moto_pid_set_drive(MOTO_DRIVE_TILT, hold ? 0.0f : cmd.roll, hold ? 0.0f : cmd.pitch);
     }
+    else if (state == MOTO_TOF_AVOID)
+    {
+        const tof_avoid_command_t cmd = tof_avoid_cmd;
+        const uint8 hold = (uint8)(!cmd.fresh || cmd.phase == TOF_AVOID_OFF);
+        moto_pid_set_drive(MOTO_DRIVE_TILT, hold ? 0.0f : cmd.roll_deg, hold ? 0.0f : cmd.pitch_deg);
+    }
     float common = 0.0f;
     float differential = 0.0f;
     if (run_roll)
@@ -364,6 +385,7 @@ void moto_status_snapshot(moto_status_t *out)
                state==MOTO_GATE_NAV && nav_run.phase==NAV_PASSED ? "PASSED" :
                state==MOTO_GATE_NAV && nav_run.phase==NAV_CROSS ? "CROSS" :
                state==MOTO_GATE_NAV ? (nav_run.phase==NAV_HOLD ? nav_run.hold_reason : "APPROACH") :
+               state==MOTO_TOF_AVOID ? tof_avoid_phase_text(tof_avoid_cmd.phase) :
                state==MOTO_ACTIVE ? "DUAL R+P" :
                state==MOTO_TILT ? "TILT STOP" : "STOPPED";
     out->imu_state=imu_phase==IMU_READY ? "READY" : imu_phase==IMU_WARMING ? "WARMUP" :
@@ -371,6 +393,14 @@ void moto_status_snapshot(moto_status_t *out)
                    imu_phase==IMU_START_FAILED ? "INIT FAIL" : "FAULT";
     out->imu_fault=imu_link_lost() ? imu_fault_text() : attitude_diverged() ?
                    attitude_fault_text() : imu_phase==IMU_FAILED ? "CAL MOVED" : "";
+    interrupt_global_enable(irq);
+}
+
+void moto_tof_avoid_snapshot(tof_avoid_command_t *out)
+{
+    if (!out) return;
+    const uint32 irq = interrupt_global_disable();
+    *out = tof_avoid_cmd;
     interrupt_global_enable(irq);
 }
 
@@ -412,7 +442,7 @@ uint8 moto_remote_drive_set(uint8 mode, float roll_cmd, float pitch_cmd, uint32 
         remote_has_cmd = (uint8)(fabsf(roll_cmd) > 1e-4f || fabsf(pitch_cmd) > 1e-4f);
         moto_pid_set_drive(mode, roll_cmd, pitch_cmd);
     }
-    else if (state != MOTO_GATE_NAV)
+    else if (state != MOTO_GATE_NAV && state != MOTO_TOF_AVOID)
     {
         clear_remote_unlocked();
     }
@@ -445,6 +475,14 @@ uint8 moto_gate_nav_request(void)
 {
     refresh_navigation();
     return nav_ready(gate_uptime_ms()) && request_balance(MOTO_GATE_NAV);
+}
+
+uint8 moto_tof_avoid_request(void)
+{
+    const uint32 now = gate_uptime_ms();
+    tof_avoid_reset(&tof_avoid_state, now);
+    refresh_tof_avoid(now);
+    return tof_avoid_cmd.fresh && request_balance(MOTO_TOF_AVOID);
 }
 
 uint8 moto_start_request(void)
@@ -587,6 +625,7 @@ void moto_app_init(void)
                    wifi_ok ? RGB565_GREEN : RGB565_RED);
 
     (void)tof_init();
+    tof_avoid_reset(&tof_avoid_state, 0u);
 
     if (moto_recalibrate_imu())
     {
@@ -608,6 +647,7 @@ void moto_app_poll(void)
     gate_poll();
     if (state == MOTO_GATE_NAV) refresh_navigation();
     tof_poll(now);
+    refresh_tof_avoid(now);
     if (boot_phase == BOOT_WAIT_IMU)
     {
         const uint8 phase = imu_phase;
