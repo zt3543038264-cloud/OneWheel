@@ -6,18 +6,24 @@
 #define MOTO_LEFT_PWM        ATOM0_CH1_P21_3 /* P5.6; GND P5.4 */
 #define MOTO_RIGHT_DIR       P21_4        /* P5.1 */
 #define MOTO_RIGHT_PWM       ATOM0_CH3_P21_5 /* P5.5; GND P5.3 */
+/* Logical +PWM spins both wheels in the same forward direction (left inverted). */
+#define MOTO_LEFT_PWM_SIGN   (-1.0f)
+#define MOTO_RIGHT_PWM_SIGN  (+1.0f)
 #define MOTO_PWM_HZ          500u
 #define MOTO_PWM_MAX         9800u
 
-#define MOTO_LEFT_ENC        TIM5_ENCODER /* P12 */
-#define MOTO_LEFT_ENC_A      TIM5_ENCODER_CH1_P10_3 /* P12.4 */
-#define MOTO_LEFT_ENC_B      TIM5_ENCODER_CH2_P10_1 /* P12.3 */
-#define MOTO_RIGHT_ENC       TIM6_ENCODER /* P14 */
-#define MOTO_RIGHT_ENC_A     TIM6_ENCODER_CH1_P20_3 /* P14.4 */
-#define MOTO_RIGHT_ENC_B     TIM6_ENCODER_CH2_P20_0 /* P14.3 */
-/* Each motor's positive PWM uses positive encoder feedback. */
-#define MOTO_LEFT_ENC_SIGN   (-1)
-#define MOTO_RIGHT_ENC_SIGN  (+1)
+#define MOTO_LEFT_ENC        TIM6_ENCODER /* P14 (swapped with right) */
+#define MOTO_LEFT_ENC_A      TIM6_ENCODER_CH1_P20_3 /* P14.4 */
+#define MOTO_LEFT_ENC_B      TIM6_ENCODER_CH2_P20_0 /* P14.3 */
+#define MOTO_RIGHT_ENC       TIM5_ENCODER /* P12 (swapped with left) */
+#define MOTO_RIGHT_ENC_A     TIM5_ENCODER_CH1_P10_3 /* P12.4 */
+#define MOTO_RIGHT_ENC_B     TIM5_ENCODER_CH2_P10_1 /* P12.3 */
+/* Each motor's positive logical PWM uses positive encoder feedback. */
+#define MOTO_LEFT_ENC_SIGN   (+1)
+#define MOTO_RIGHT_ENC_SIGN  (-1)
+/* Normalize encoder PPR to 512-line equivalent (left=1024 -> 0.5x, right=512 -> 1.0x). */
+#define MOTO_LEFT_ENC_SCALE  (0.5f)
+#define MOTO_RIGHT_ENC_SCALE (1.0f)
 
 /* Reversed key mapping for 180-deg rotated display:
  * Up=K4(P11_3), Down=K3(P11_2), OK/Stop=K2(P20_7), Back=K1(P20_6). */
@@ -67,6 +73,19 @@
 #define MOTO_VEL_I_LIMIT      2000.0f
 #define MOTO_VEL_MAX_STEP_CPS 320.0f   /* Max plausible velocity change per 25 ms (8 cnt/25ms) */
 #define MOTO_VEL_MAX_CPS      1600.0f  /* Absolute velocity sanity cap (40 cnt/25ms) */
+
+/* Dual-axis LQI controller defaults (0=Cascade PID, 1=LQI full-state + velocity integral). */
+#define MOTO_CTRL_MODE_DEFAULT 1.0f
+#define MOTO_R_LQI_K1          300.0f  /* Roll angle gain (PWM / deg) */
+#define MOTO_R_LQI_K2          35.0f   /* Roll angular-rate gain (PWM / (deg/s)) */
+#define MOTO_R_LQI_K3          2.0f    /* Roll wheel-velocity gain (PWM / (cnt/s)) */
+#define MOTO_R_LQI_K4          1.2f    /* Roll velocity-integral gain (PWM / cnt) */
+#define MOTO_P_LQI_K1          250.0f  /* Pitch angle gain (PWM / deg) */
+#define MOTO_P_LQI_K2          20.0f   /* Pitch angular-rate gain (PWM / (deg/s)) */
+#define MOTO_P_LQI_K3          2.0f    /* Pitch wheel-velocity gain (PWM / (cnt/s)) */
+#define MOTO_P_LQI_K4          1.2f    /* Pitch velocity-integral gain (PWM / cnt) */
+#define MOTO_LQI_DEADZONE_PWM  0.0f    /* Optional brushed deadzone comp (PWM, smooth ramp) */
+#define MOTO_LQI_I_PWM_LIMIT   1800.0f /* Max PWM contribution from LQI integral state */
 
 #define MOTO_REMOTE_TIMEOUT_MS    350u   /* Auto-zero remote command if WiFi heartbeat stops */
 #define MOTO_REMOTE_TILT_MAX_DEG  5.0f   /* Max commanded tilt offset per axis (deg) */

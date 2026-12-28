@@ -91,12 +91,22 @@ static int pid_mask_bit(const char *name)
     if (!strcmp(name, "p_angle_kd")) return 14;
     if (!strcmp(name, "p_vel_kp")) return 15;
     if (!strcmp(name, "p_vel_ki")) return 16;
+    if (!strcmp(name, "r_lqi_k1")) return 17;
+    if (!strcmp(name, "r_lqi_k2")) return 18;
+    if (!strcmp(name, "r_lqi_k3")) return 19;
+    if (!strcmp(name, "r_lqi_k4")) return 20;
+    if (!strcmp(name, "p_lqi_k1")) return 21;
+    if (!strcmp(name, "p_lqi_k2")) return 22;
+    if (!strcmp(name, "p_lqi_k3")) return 23;
+    if (!strcmp(name, "p_lqi_k4")) return 24;
+    if (!strcmp(name, "lqi_dz")) return 25;
     return -1;
 }
 
 static uint8 param_dangerous(const moto_parameter_desc *d)
 {
-    return (uint8)(!strcmp(d->group, "Zero") || !strcmp(d->name, "p_dir"));
+    return (uint8)(!strcmp(d->group, "Zero") || !strcmp(d->group, "Motor") ||
+                   !strcmp(d->name, "p_dir") || !strcmp(d->name, "ctrl_mode"));
 }
 
 static uint32 current_pid_mask(const moto_status_t *s)
@@ -104,9 +114,9 @@ static uint32 current_pid_mask(const moto_status_t *s)
     if (s->motor_test) return 0u;
     uint32 mask = 0u;
     if (s->roll_on || !s->active)
-        mask |= s->rate_test ? 0x00000007u : 0x000000FFu; /* r_rate_* (+ r_angle_* + r_vel_*) */
+        mask |= s->rate_test ? 0x00000007u : 0x021E00FFu; /* r_rate_* + r_angle_* + r_vel_* + r_lqi_k1..4 + lqi_dz */
     if (s->pitch_on || !s->active)
-        mask |= s->rate_test ? 0x00000E00u : 0x0001FE00u; /* p_rate_* (+ p_angle_* + p_vel_*) */
+        mask |= s->rate_test ? 0x00000E00u : 0x03E1FE00u; /* p_rate_* + p_angle_* + p_vel_* + p_lqi_k1..4 + lqi_dz */
     return mask;
 }
 

@@ -1,6 +1,6 @@
 #include "HW_Drivers/IMU/imu.h"
 #include "moto_board.h"
-#include "zf_device_imu660rb.h"
+#include "zf_device_imu660ra.h"
 #include <math.h>
 #if defined(__TASKING__)
 #pragma section all "cpu0_dsram"
@@ -74,34 +74,34 @@ uint8 imu_get_saturation_raw(int16 out[6])
 static void imu_sensor_to_body(float sx, float sy, float sz,
                                float *bx, float *by, float *bz)
 {
-    /* 平放安装（2026-12-20 实测标定：+sz 朝上、+sx 朝车尾、+sy 朝车右）：
-     * 直立时重力落在 +bz（Roll/Pitch ≈ 0°），左倾 Roll>0，后仰 Pitch>0，逆时针 Yaw>0。 */
+    /* IMU660RA 平放安装（2026-12-27 实测：+sz 朝上、+sy 朝车尾、-sx 朝车右）：
+     * 直立时重力落在 +bz（Roll/Pitch ≈ 0°），左倾 Roll>0，前倾 Pitch<0（后仰>0），逆时针 Yaw>0。 */
     (void)s_forward_dir;
-    *bx = sx;                              // 车体 X：朝车尾，左右倾对应 Roll（左倾为正）
-    *by = sy;                              // 车体 Y：朝车右，前后倾对应 Pitch（后仰为正）
-    *bz = sz;                              // 车体 Z：朝正上，航向对应 Yaw（逆时针为正）
+    *bx =  sy;                             // 车体 X：朝车尾，左右倾对应 Roll（左倾为正）
+    *by = -sx;                             // 车体 Y：朝车右，前后倾对应 Pitch（前倾为负、后仰为正）
+    *bz =  sz;                             // 车体 Z：朝正上，航向对应 Yaw（逆时针为正）
 }
 
-#if (IMU660RB_USE_SOFT_IIC == 0)
+#if (IMU660RA_USE_SOFT_IIC == 0)
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     写入 IMU660RB 寄存器
+// 函数简介     写入 IMU660RA 寄存器
 // 参数说明     reg 寄存器地址；data 写入数据
 // 返回参数     void
-// 使用示例     imu_write_reg(IMU660RB_CTRL1_XL, value);
+// 使用示例     imu_write_reg(IMU660RA_ACC_CONF, value);
 //-------------------------------------------------------------------------------------------------------------------
 static void imu_write_reg(uint8 reg, uint8 data)
 {
-    IMU660RB_CS(0);
-    spi_write_8bit_register(IMU660RB_SPI, (uint8)(reg | IMU660RB_SPI_W), data);
-    IMU660RB_CS(1);
+    IMU660RA_CS(0);
+    spi_write_8bit_register(IMU660RA_SPI, (uint8)(reg | IMU660RA_SPI_W), data);
+    IMU660RA_CS(1);
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     读取 IMU660RB 寄存器
+// 函数简介     读取 IMU660RA 寄存器
 // 参数说明     reg 寄存器地址
 // 返回参数     uint8           寄存器数据
-// 使用示例     uint8 value = imu_read_reg(IMU660RB_CTRL1_XL);
+// 使用示例     uint8 value = imu_read_reg(IMU660RA_ACC_CONF);
 //-------------------------------------------------------------------------------------------------------------------
 static uint8 imu_read_reg(uint8 reg)
 {
@@ -111,29 +111,31 @@ static uint8 imu_read_reg(uint8 reg)
 }
 
 //-------------------------------------------------------------------------------------------------------------------
-// 函数简介     配置 IMU660RB 采样率和数字滤波器
+// 函数简介     配置 IMU660RA 采样率和数字滤波器
 // 参数说明     void
 // 返回参数     uint8           0 表示配置成功，1 表示回读失败
 // 使用示例     uint8 state = imu_tune_sensor();
 //-------------------------------------------------------------------------------------------------------------------
 static uint8 imu_tune_sensor(void)
 {
-    /* Keep the full vendor initialization (BDU, auto-increment, filters).
-     * Both ODRs 1667 Hz; accelerometer +/-16g with hardware LPF2 (0x86) to avoid
-     * transient handling/impact clipping, gyroscope +/-2000 dps (0x8C). */
-    imu_write_reg(IMU660RB_CTRL1_XL, 0x86u);
-    imu_write_reg(IMU660RB_CTRL2_G, 0x8Cu);
-    imu660rb_transition_factor[0] = 2049.0f;
-    imu660rb_transition_factor[1] = 14.3f;
+    /* IMU660RA (BMI270): both ODRs 1600 Hz (0xAC / 0xEC), accelerometer +/-16g (0x03),
+     * gyroscope +/-2000 dps (0x00), performance filter & noise mode. */
+    imu_write_reg(IMU660RA_ACC_CONF, 0xACu);
+    imu_write_reg(IMU660RA_ACC_RANGE, 0x03u);
+    imu_write_reg(IMU660RA_GYR_CONF, 0xECu);
+    imu_write_reg(IMU660RA_GYR_RANGE, 0x00u);
+    imu660ra_transition_factor[0] = 2048.0f;
+    imu660ra_transition_factor[1] = 16.384f;
     system_delay_ms(5);
-    return (uint8)(imu_read_reg(IMU660RB_WHO_AM_I) != 0x6Bu ||
-        imu_read_reg(IMU660RB_CTRL1_XL) != 0x86u ||
-        imu_read_reg(IMU660RB_CTRL2_G) != 0x8Cu ||
-        (imu_read_reg(IMU660RB_CTRL3_C) & 0x44u) != 0x44u);
+    return (uint8)(imu_read_reg(IMU660RA_CHIP_ID) != 0x24u ||
+        imu_read_reg(IMU660RA_ACC_CONF) != 0xACu ||
+        (imu_read_reg(IMU660RA_ACC_RANGE) & 0x03u) != 0x03u ||
+        imu_read_reg(IMU660RA_GYR_CONF) != 0xECu ||
+        (imu_read_reg(IMU660RA_GYR_RANGE) & 0x07u) != 0x00u);
 }
 
 #else
-#error "IMU660RB 必须用硬件 SPI: 软件 IIC 下库不暴露 IIC 句柄, ODR 只能停在 52/208Hz, 1kHz 控制环会一直读到重复样本"
+#error "IMU660RA 必须用硬件 SPI: 软件 IIC 下库不暴露 IIC 句柄, 1kHz 控制环无法稳定满速采样"
 #endif
 
 #include "imu_r10h.inc"
@@ -186,7 +188,7 @@ uint8 imu_init(void)
 #ifndef R10H_HOST_TEST
     r10h_bus_timeout_ticks=(uint32)(IfxStm_getFrequency(&MODULE_STM0)*0.0001f);
 #endif
-    state = imu660rb_init();          
+    state = imu660ra_init();          
     if (state != 0)
         return state;
 

@@ -13,7 +13,7 @@
 #include <math.h>
 #include <stdio.h>
 
-enum { PAGE_ROOT, PAGE_PID, PAGE_ROLL_PID, PAGE_PITCH_PID, PAGE_YAW_PID, PAGE_ZERO,
+enum { PAGE_ROOT, PAGE_PID, PAGE_LQI, PAGE_ROLL_PID, PAGE_PITCH_PID, PAGE_YAW_PID, PAGE_ZERO,
        PAGE_ATTITUDE, PAGE_MOTOR, PAGE_GATE, PAGE_NAV, PAGE_TOF_AVOID, PAGE_WIFI, PAGE_STORAGE };
 enum { ACT_BALANCE, ACT_ROLL_RATE, ACT_ROLL_BAL, ACT_PITCH_RATE, ACT_PITCH_BAL,
        ACT_YAW_RATE, ACT_ROLL_YAW, ACT_MOTOR_LEFT, ACT_MOTOR_RIGHT, ACT_MOTOR_BOTH,
@@ -28,6 +28,13 @@ enum { ACT_BALANCE, ACT_ROLL_RATE, ACT_ROLL_BAL, ACT_PITCH_RATE, ACT_PITCH_BAL,
 #define UI_STATUS_Y   277u
 #define UI_FOOTER_Y   302u
 #define VISIBLE        13u
+
+static unsigned visible_rows(uint8 p)
+{
+    if (p == PAGE_ROOT) return 7u;
+    if (p == PAGE_MOTOR) return 8u;
+    return VISIBLE;
+}
 
 static Menu_Item *page, *editing, *confirm;
 static const char *notice;
@@ -96,10 +103,15 @@ static float parameter_step(const Menu_Item *node)
     return Menu_Edit_Step(node,d->step,d->integer,fixed_step(d));
 }
 
+static uint8 is_motor_pwm_param(const moto_parameter_desc *d)
+{
+    return (uint8)(d >= motor_pwm_desc && d < motor_pwm_desc + 2u);
+}
+
 static float parameter_value(const Menu_Item *node)
 {
     const moto_parameter_desc *d=node->data;
-    return node->page==PAGE_MOTOR ? (float)motor_pwm[d-motor_pwm_desc] : moto_parameter[d-moto_parameter_table];
+    return is_motor_pwm_param(d) ? (float)motor_pwm[d-motor_pwm_desc] : moto_parameter[d-moto_parameter_table];
 }
 
 /* Adapted from the previous OneWheel menu: each Up/Down applies one step. */
@@ -109,7 +121,7 @@ static void edit_current_parameter(float direction)
     float value=parameter_value(editing)+direction*parameter_step(editing);
     if (value<d->minimum) value=d->minimum;
     if (value>d->maximum) value=d->maximum;
-    if (editing->page==PAGE_MOTOR) motor_pwm[d-motor_pwm_desc]=(int)value;
+    if (is_motor_pwm_param(d)) motor_pwm[d-motor_pwm_desc]=(int)value;
     else (void)moto_params_set((unsigned)(d-moto_parameter_table),value);
     dirty=1;
 }
@@ -130,6 +142,14 @@ void moto_menu_init(void)
     Menu_Item *root=folder(0,"OneWheel V2.6",PAGE_ROOT);
     action(root,"Start balance",ACT_BALANCE);
     Menu_Item *pid=folder(root,"PID",PAGE_PID);
+    Menu_Item *lqi=folder(pid,"LQI",PAGE_LQI);
+    for (unsigned i=MP_CTRL_MODE;i<=MP_LQI_DZ;++i) item_param(lqi,i);
+    action(lqi,"Roll Balance",ACT_ROLL_BAL);
+    action(lqi,"Pitch Balance",ACT_PITCH_BAL);
+    action(lqi,"Dual Balance",ACT_BALANCE);
+    action(lqi,"Save to Flash",ACT_SAVE);
+    add_back(lqi);
+
     Menu_Item *roll_pid=folder(pid,"Roll",PAGE_ROLL_PID);
     item_param(roll_pid,MP_RATE_KP);
     item_param(roll_pid,MP_RATE_KI);
@@ -176,9 +196,14 @@ void moto_menu_init(void)
     Menu_Item *motor=folder(root,"Motor",PAGE_MOTOR);
     for (unsigned i=0;i<2u;++i)
         (void)Menu_Tree_Add(motor,motor_pwm_desc[i].label,MENU_Parameter,PAGE_MOTOR,0,&motor_pwm_desc[i]);
+    item_param(motor,MP_LEFT_DIR);
+    item_param(motor,MP_RIGHT_DIR);
+    item_param(motor,MP_LEFT_ENC_DIR);
+    item_param(motor,MP_RIGHT_ENC_DIR);
     action(motor,"Test Left",ACT_MOTOR_LEFT);
     action(motor,"Test Right",ACT_MOTOR_RIGHT);
     action(motor,"Test Both",ACT_MOTOR_BOTH);
+    action(motor,"Save to Flash",ACT_SAVE);
     add_back(motor);
     (void)folder(root,"Gate / ToF",PAGE_GATE);
     Menu_Item *nav=folder(root,"Gate Nav",PAGE_NAV);
@@ -217,7 +242,8 @@ static void draw_list(const moto_status_t *s)
     (void)snprintf(text,sizeof(text),"%u/%u",selected,total);
     show_field(UI_PAGE_COL,2,UI_COLUMNS-UI_PAGE_COL,text,RGB565_GRAY);
 
-    for (unsigned i=0;i<VISIBLE && page->top+i<page->sons;++i)
+    const unsigned vis=visible_rows(page->page);
+    for (unsigned i=0;i<vis && page->top+i<page->sons;++i)
     {
         const Menu_Item *node=Menu_Tree_Child(page,(uint16)(page->top+i));
         const uint8 chosen=(uint8)(node==page->cursor);
@@ -235,8 +261,14 @@ static void draw_list(const moto_status_t *s)
         const float setting=parameter_value(node);
         const float step=parameter_step(node);
         const int decimals=d->integer?0:(int)Menu_Edit_Decimals(step,3u);
-        if (d==&moto_parameter_table[MP_P_DIR])
-            (void)snprintf(value,sizeof(value),"%s",setting!=0.0f?"Invert (-1)":"Normal (+1)");
+        if (d==&moto_parameter_table[MP_P_DIR] ||
+            d==&moto_parameter_table[MP_LEFT_DIR] ||
+            d==&moto_parameter_table[MP_RIGHT_DIR] ||
+            d==&moto_parameter_table[MP_LEFT_ENC_DIR] ||
+            d==&moto_parameter_table[MP_RIGHT_ENC_DIR])
+            (void)snprintf(value,sizeof(value),"%s",setting!=0.0f?"-1":"+1");
+        else if (d==&moto_parameter_table[MP_CTRL_MODE])
+            (void)snprintf(value,sizeof(value),"%s",setting>=0.5f?"LQI":"PID");
         else
             (void)snprintf(value,sizeof(value),"%.*f",decimals,(double)setting);
         show_columns(y,text,color,value,editing==node?RGB565_RED:RGB565_GREEN);
@@ -271,8 +303,14 @@ static void draw(uint32 now,uint8 redraw)
         show_line(261,s.imu_fault,RGB565_RED);
         break;
     case PAGE_PID:
-        show_columns(165,"Default",RGB565_WHITE,"Dual (R+P)",RGB565_CYAN);
+        show_columns(165,"Controller",RGB565_WHITE,
+                     moto_parameter[MP_CTRL_MODE]>=0.5f?"LQI (4-state)":"Cascade PID",RGB565_CYAN);
         show_columns(252,"State",RGB565_WHITE,s.state,s.active?RGB565_GREEN:RGB565_GRAY);
+        break;
+    case PAGE_LQI:
+        (void)snprintf(line,sizeof(line),"%+d / %+d",s.speed_left,s.speed_right);
+        show_columns(232,"SPD L/R p/s",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(252,"LQI",RGB565_WHITE,s.state,s.active?RGB565_GREEN:RGB565_GRAY);
         break;
     case PAGE_ROLL_PID:
         (void)snprintf(line,sizeof(line),"%+.1f / %+.1f",(double)s.roll_rate,(double)s.target_rate);
@@ -292,28 +330,27 @@ static void draw(uint32 now,uint8 redraw)
     case PAGE_ZERO:
     case PAGE_ATTITUDE:
         (void)snprintf(line,sizeof(line),"%+.2f deg",(double)s.roll);
-        show_columns(100,"Roll",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(112,"Roll",RGB565_WHITE,line,RGB565_CYAN);
         (void)snprintf(line,sizeof(line),"%+.2f deg",(double)s.pitch);
-        show_columns(120,"Pitch",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(130,"Pitch",RGB565_WHITE,line,RGB565_CYAN);
         (void)snprintf(line,sizeof(line),"%+.2f deg",(double)s.yaw);
-        show_columns(140,"Yaw",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(148,"Yaw",RGB565_WHITE,line,RGB565_CYAN);
         (void)snprintf(line,sizeof(line),"%+.1f / %+.1f",(double)s.roll_rate,(double)s.pitch_rate);
-        show_columns(160,"Rate R / P",RGB565_WHITE,line,RGB565_CYAN);
-        show_line(184,s.imu_state,s.ready?RGB565_GREEN:RGB565_YELLOW);
-        show_line(204,s.imu_fault,RGB565_RED);
+        show_columns(166,"Rate R / P",RGB565_WHITE,line,RGB565_CYAN);
+        show_line(188,s.imu_state,s.ready?RGB565_GREEN:RGB565_YELLOW);
+        show_line(206,s.imu_fault,RGB565_RED);
         break;
     case PAGE_MOTOR:
         (void)snprintf(line,sizeof(line),"%u / %u",(unsigned)s.pwm_left,(unsigned)s.dir_left);
-        show_columns(132,"Left PWM/DIR",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(160,"L PWM/DIR",RGB565_WHITE,line,RGB565_CYAN);
         (void)snprintf(line,sizeof(line),"%u / %u",(unsigned)s.pwm_right,(unsigned)s.dir_right);
-        show_columns(152,"Right PWM/DIR",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(178,"R PWM/DIR",RGB565_WHITE,line,RGB565_CYAN);
         (void)snprintf(line,sizeof(line),"%+d / %+d",s.encoder_left,s.encoder_right);
-        show_columns(172,"ENC L / R",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(196,"ENC L / R",RGB565_WHITE,line,RGB565_CYAN);
         (void)snprintf(line,sizeof(line),"%+d / %+d",s.speed_left,s.speed_right);
-        show_columns(192,"SPD L / R",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(214,"SPD L / R",RGB565_WHITE,line,RGB565_CYAN);
         (void)snprintf(line,sizeof(line),"%+d p/s",(s.speed_left+s.speed_right)/2);
-        show_columns(212,"AVG Speed",RGB565_WHITE,line,RGB565_CYAN);
-        show_line(232,"ENC /25ms, SPD p/s",RGB565_GRAY);
+        show_columns(232,"AVG Speed",RGB565_WHITE,line,RGB565_CYAN);
         show_columns(252,"Motor",RGB565_WHITE,s.state,s.motor_test?RGB565_GREEN:RGB565_GRAY);
         break;
     case PAGE_NAV:
@@ -622,7 +659,7 @@ void moto_menu_poll(uint32 now)
         }
         else if (up || down)
         {
-            Menu_Tree_Move(page,up?-1:1,VISIBLE);
+            Menu_Tree_Move(page,up?-1:1,(uint16_t)visible_rows(page->page));
             dirty=1;
         }
         else if (enter && page->cursor)

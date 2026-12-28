@@ -30,6 +30,20 @@ const moto_parameter_desc moto_parameter_table[MP_COUNT] = {
     {"r_vel_ki",        "R Vel KI",       "Angle", MOTO_R_VEL_KI, -0.5f, 0.5f, .001f, 0},
     {"p_vel_kp",        "P Vel KP",       "Pitch", MOTO_P_VEL_KP, -0.5f, 0.5f, .001f, 0},
     {"p_vel_ki",        "P Vel KI",       "Pitch", MOTO_P_VEL_KI, -0.5f, 0.5f, .001f, 0},
+    {"ctrl_mode",       "Ctrl Mode",      "LQI",   MOTO_CTRL_MODE_DEFAULT, 0, 1, 1, 1},
+    {"r_lqi_k1",        "R K1 Ang",       "LQI",   MOTO_R_LQI_K1, -2000, 2000, 10, 0},
+    {"r_lqi_k2",        "R K2 Rate",      "LQI",   MOTO_R_LQI_K2, -200, 200, 1, 0},
+    {"r_lqi_k3",        "R K3 Vel",       "LQI",   MOTO_R_LQI_K3, -50, 50, .2f, 0},
+    {"r_lqi_k4",        "R K4 Int",       "LQI",   MOTO_R_LQI_K4, -20, 20, .1f, 0},
+    {"p_lqi_k1",        "P K1 Ang",       "LQI",   MOTO_P_LQI_K1, -2000, 2000, 10, 0},
+    {"p_lqi_k2",        "P K2 Rate",      "LQI",   MOTO_P_LQI_K2, -200, 200, 1, 0},
+    {"p_lqi_k3",        "P K3 Vel",       "LQI",   MOTO_P_LQI_K3, -50, 50, .2f, 0},
+    {"p_lqi_k4",        "P K4 Int",       "LQI",   MOTO_P_LQI_K4, -20, 20, .1f, 0},
+    {"lqi_dz",          "Deadzone",       "LQI",   MOTO_LQI_DEADZONE_PWM, 0, 2000, 50, 1},
+    {"l_dir",           "Left Dir",       "Motor", (MOTO_LEFT_PWM_SIGN < 0.0f) ? 1.0f : 0.0f, 0, 1, 1, 1},
+    {"r_dir",           "Right Dir",      "Motor", (MOTO_RIGHT_PWM_SIGN < 0.0f) ? 1.0f : 0.0f, 0, 1, 1, 1},
+    {"l_enc_dir",       "L Enc Dir",      "Motor", (MOTO_LEFT_ENC_SIGN < 0) ? 1.0f : 0.0f, 0, 1, 1, 1},
+    {"r_enc_dir",       "R Enc Dir",      "Motor", (MOTO_RIGHT_ENC_SIGN < 0) ? 1.0f : 0.0f, 0, 1, 1, 1},
 };
 float moto_parameter[MP_COUNT];
 static float stored[MP_COUNT];
@@ -37,7 +51,11 @@ static uint8 has_saved;
 static uint32 parameter_revision;
 
 #define RECORD_MAGIC 0x4d323642u
-#define RECORD_VERSION 7u
+#define RECORD_VERSION 9u
+#define LEGACY_V8_VERSION 8u
+#define LEGACY_V8_PARAM_COUNT 35u
+#define LEGACY_V7_VERSION 7u
+#define LEGACY_V7_PARAM_COUNT 25u
 #define LEGACY_V6_VERSION 6u
 #define LEGACY_V6_PARAM_COUNT 21u
 #define LEGACY_V5_VERSION 5u
@@ -87,6 +105,8 @@ static uint8 read_record(unsigned page,uint32 *words)
     unsigned params;
     uint8 has_axis_slot=0;
     if (words[1]==RECORD_VERSION) params=MP_COUNT;
+    else if (words[1]==LEGACY_V8_VERSION) params=LEGACY_V8_PARAM_COUNT;
+    else if (words[1]==LEGACY_V7_VERSION) params=LEGACY_V7_PARAM_COUNT;
     else if (words[1]==LEGACY_V6_VERSION) params=LEGACY_V6_PARAM_COUNT;
     else if (words[1]==LEGACY_V5_VERSION) { params=LEGACY_V5_PARAM_COUNT; has_axis_slot=1; }
     else if (words[1]==LEGACY_V4_VERSION) { params=LEGACY_V4_PARAM_COUNT; has_axis_slot=1; }
@@ -169,6 +189,10 @@ uint8 moto_params_load(void)
         memcpy(stored,words+4,(LEGACY_V5_PARAM_COUNT-1u)*sizeof(stored[0]));
     else if (words[1]==LEGACY_V6_VERSION)
         memcpy(stored,words+3,LEGACY_V6_PARAM_COUNT*sizeof(stored[0]));
+    else if (words[1]==LEGACY_V7_VERSION)
+        memcpy(stored,words+3,LEGACY_V7_PARAM_COUNT*sizeof(stored[0]));
+    else if (words[1]==LEGACY_V8_VERSION)
+        memcpy(stored,words+3,LEGACY_V8_PARAM_COUNT*sizeof(stored[0]));
     else memcpy(stored,words+3,sizeof(stored));
     memcpy(moto_parameter,stored,sizeof(stored));
     ++parameter_revision;

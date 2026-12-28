@@ -205,19 +205,24 @@ void moto_keys_tick_5ms(void)
 
 void moto_encoder_tick_25ms(void)
 {
-    encoder_left = MOTO_LEFT_ENC_SIGN * (int)encoder_get_count(MOTO_LEFT_ENC);
-    encoder_right = MOTO_RIGHT_ENC_SIGN * (int)encoder_get_count(MOTO_RIGHT_ENC);
+    const int left_enc_sign = (moto_parameter[MP_LEFT_ENC_DIR] != 0.0f) ? -1 : 1;
+    const int right_enc_sign = (moto_parameter[MP_RIGHT_ENC_DIR] != 0.0f) ? -1 : 1;
+    encoder_left = left_enc_sign * (int)encoder_get_count(MOTO_LEFT_ENC);
+    encoder_right = right_enc_sign * (int)encoder_get_count(MOTO_RIGHT_ENC);
     encoder_clear_count(MOTO_LEFT_ENC);
     encoder_clear_count(MOTO_RIGHT_ENC);
 
+    const float left_norm = (float)encoder_left * MOTO_LEFT_ENC_SCALE;
+    const float right_norm = (float)encoder_right * MOTO_RIGHT_ENC_SCALE;
+
     if (state == MOTO_GATE_NAV && nav_run.phase < NAV_HOLD)
     {
-        /* Same polarity as the Pitch velocity feedback in PID.c. */
-        const int sum = encoder_left + encoder_right;
+        /* Same polarity as the Pitch velocity feedback in PID.c (512-line equivalent). */
+        const int sum = (int)roundf(left_norm + right_norm);
         nav_forward += moto_parameter[MP_P_DIR] != 0.0f ? sum : -sum;
     }
-    const float speed_l = (float)(encoder_left * 40);
-    const float speed_r = (float)(encoder_right * 40);
+    const float speed_l = left_norm * 40.0f;
+    const float speed_r = right_norm * 40.0f;
     const uint8 cur = state;
     const uint8 roll_bal = (uint8)(mode_uses_roll(cur) && !mode_is_rate_test(cur));
     const uint8 pitch_bal = (uint8)(mode_uses_pitch(cur) && !mode_is_rate_test(cur));
@@ -266,10 +271,12 @@ void moto_control_tick_2ms(void)
             }
         }
     }
+    const float left_pwm_sign = (moto_parameter[MP_LEFT_DIR] != 0.0f) ? -1.0f : 1.0f;
+    const float right_pwm_sign = (moto_parameter[MP_RIGHT_DIR] != 0.0f) ? -1.0f : 1.0f;
     if (state==MOTO_MOTOR_TEST)
     {
-        drive_channel(MOTO_LEFT_PWM,MOTO_LEFT_DIR,&left_output,(float)motor_test_left);
-        drive_channel(MOTO_RIGHT_PWM,MOTO_RIGHT_DIR,&right_output,(float)motor_test_right);
+        drive_channel(MOTO_LEFT_PWM,MOTO_LEFT_DIR,&left_output,left_pwm_sign*(float)motor_test_left);
+        drive_channel(MOTO_RIGHT_PWM,MOTO_RIGHT_DIR,&right_output,right_pwm_sign*(float)motor_test_right);
         return;
     }
     if (!output_active()) return;
@@ -347,8 +354,8 @@ void moto_control_tick_2ms(void)
         stop_control(MOTO_IMU_WAIT);
         return;
     }
-    drive_channel(MOTO_LEFT_PWM, MOTO_LEFT_DIR, &left_output, common+differential);
-    drive_channel(MOTO_RIGHT_PWM, MOTO_RIGHT_DIR, &right_output, common-differential);
+    drive_channel(MOTO_LEFT_PWM, MOTO_LEFT_DIR, &left_output, left_pwm_sign * (common+differential));
+    drive_channel(MOTO_RIGHT_PWM, MOTO_RIGHT_DIR, &right_output, right_pwm_sign * (common-differential));
 }
 
 void moto_status_snapshot(moto_status_t *out)
@@ -362,7 +369,8 @@ void moto_status_snapshot(moto_status_t *out)
     out->nav_peak = nav_run.peak;
     out->nav_crossing = state == MOTO_GATE_NAV && nav_run.phase == NAV_CROSS;
     out->encoder_left=encoder_left; out->encoder_right=encoder_right;
-    out->speed_left=encoder_left*40; out->speed_right=encoder_right*40;
+    out->speed_left=(int)roundf((float)encoder_left * MOTO_LEFT_ENC_SCALE * 40.0f);
+    out->speed_right=(int)roundf((float)encoder_right * MOTO_RIGHT_ENC_SCALE * 40.0f);
     out->pwm_left=left_output.duty; out->pwm_right=right_output.duty;
     out->dir_left=left_output.dir; out->dir_right=right_output.dir;
     out->active=output_active();

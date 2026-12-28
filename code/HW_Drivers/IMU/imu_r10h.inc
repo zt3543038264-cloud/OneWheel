@@ -9,10 +9,10 @@ static int16 r10h_signed16(const uint8 *p)
 
 static uint8 r10h_read_body(void)
 {
-    /* Register order is sensor X/Y/Z, matching body X/Y/Z under flat mounting. */
+    /* IMU660RA (BMI270) burst starting at 0x0C is ACC X/Y/Z (0..2) then GYRO X/Y/Z (3..5). */
     static const char saturated_axis[6][21] = {
-        "IMU SATURATED GYRO X", "IMU SATURATED GYRO Y", "IMU SATURATED GYRO Z",
-        "IMU SATURATED ACC X", "IMU SATURATED ACC Y", "IMU SATURATED ACC Z"
+        "IMU SATURATED ACC X", "IMU SATURATED ACC Y", "IMU SATURATED ACC Z",
+        "IMU SATURATED GYRO X", "IMU SATURATED GYRO Y", "IMU SATURATED GYRO Z"
     };
     uint8 bytes[12], j, all_ff=1, acc_zero=1, sat_gyro=0, sat_acc=0;
     const char *reason = "IMU INVALID SAMPLE";
@@ -20,12 +20,13 @@ static uint8 r10h_read_body(void)
     int16 v[6];
     r10h_sample_valid=0;
     if (link_lost) return 0;
-    if ((imu_read_reg(0x1Eu) & 3u) != 3u) { reason="IMU NOT READY"; goto invalid_sample; }
-    if (!r10h_bus_read(IMU660RB_OUTX_L_G,bytes,sizeof(bytes))) { reason="IMU SPI READ FAIL"; goto invalid_sample; }
+    /* BMI270 STATUS (0x03): bit7=drdy_acc, bit6=drdy_gyr. */
+    if ((imu_read_reg(0x03u) & 0xC0u) != 0xC0u) { reason="IMU NOT READY"; goto invalid_sample; }
+    if (!r10h_bus_read(IMU660RA_ACC_ADDRESS,bytes,sizeof(bytes))) { reason="IMU SPI READ FAIL"; goto invalid_sample; }
     for (j=0; j<12u; ++j)
     {
         if (bytes[j]!=0xFFu) all_ff=0;
-        if (j>=6u && bytes[j]!=0u) acc_zero=0;
+        if (j<6u && bytes[j]!=0u) acc_zero=0;
     }
     if (all_ff) { reason="IMU DATA ALL FF"; goto invalid_sample; }
     if (acc_zero) { reason="IMU ACC ALL ZERO"; goto invalid_sample; }
@@ -34,16 +35,16 @@ static uint8 r10h_read_body(void)
     {
         if (v[j]>=32760 || v[j]<=-32760)
         {
-            sat_gyro = 1;
-            if (!sat_gyro_reason) sat_gyro_reason = saturated_axis[j];
+            sat_acc = 1;
+            if (!sat_acc_reason) sat_acc_reason = saturated_axis[j];
         }
     }
     for (j=3u; j<6u; ++j)
     {
         if (v[j]>=32760 || v[j]<=-32760)
         {
-            sat_acc = 1;
-            if (!sat_acc_reason) sat_acc_reason = saturated_axis[j];
+            sat_gyro = 1;
+            if (!sat_gyro_reason) sat_gyro_reason = saturated_axis[j];
         }
     }
     if (sat_gyro) { if (r10h_sat_gyro_ticks < 255u) ++r10h_sat_gyro_ticks; }
@@ -67,12 +68,12 @@ static uint8 r10h_read_body(void)
     if (++r10h_identity_ticks>=100u)
     {
         r10h_identity_ticks=0;
-        if (imu_read_reg(IMU660RB_WHO_AM_I)!=0x6Bu) { reason="IMU BAD CHIP ID"; goto invalid_sample; }
+        if (imu_read_reg(IMU660RA_CHIP_ID)!=0x24u) { reason="IMU BAD CHIP ID"; goto invalid_sample; }
     }
-    imu_sensor_to_body(imu660rb_gyro_transition(v[0]), imu660rb_gyro_transition(v[1]),
-        imu660rb_gyro_transition(v[2]), &r10h_raw_body.gyro_x,&r10h_raw_body.gyro_y,&r10h_raw_body.gyro_z);
-    imu_sensor_to_body(imu660rb_acc_transition(v[3]), imu660rb_acc_transition(v[4]),
-        imu660rb_acc_transition(v[5]), &r10h_raw_body.acc_x,&r10h_raw_body.acc_y,&r10h_raw_body.acc_z);
+    imu_sensor_to_body(imu660ra_gyro_transition(v[3]), imu660ra_gyro_transition(v[4]),
+        imu660ra_gyro_transition(v[5]), &r10h_raw_body.gyro_x,&r10h_raw_body.gyro_y,&r10h_raw_body.gyro_z);
+    imu_sensor_to_body(imu660ra_acc_transition(v[0]), imu660ra_acc_transition(v[1]),
+        imu660ra_acc_transition(v[2]), &r10h_raw_body.acc_x,&r10h_raw_body.acc_y,&r10h_raw_body.acc_z);
     if (!isfinite(r10h_raw_body.gyro_x) || !isfinite(r10h_raw_body.gyro_y) || !isfinite(r10h_raw_body.gyro_z) ||
         !isfinite(r10h_raw_body.acc_x) || !isfinite(r10h_raw_body.acc_y) || !isfinite(r10h_raw_body.acc_z)) { reason="IMU NONFINITE"; goto invalid_sample; }
     if (link_lost) goto invalid_sample;

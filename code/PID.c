@@ -15,17 +15,19 @@ typedef struct {
 } moto_axis_pid_t;
 
 typedef struct {
-    float h0;       /* Raw sample k-1 (cnt/s) */
-    float h1;       /* Raw sample k-2 (cnt/s) */
-    float clean;    /* Post-median, slew-limited sample (cnt/s) */
-    float filt;     /* First-order LPF velocity (cnt/s) */
-    float integral; /* Velocity outer-loop integral */
+    float clean;    /* Slew-limited velocity sample (cnt/s) */
+    float filt;     /* Low-lag first-order LPF velocity for cascade PID (cnt/s) */
+    float lqi_filt; /* Low-lag first-order LPF velocity for LQI (cnt/s) */
+    float integral; /* Velocity outer-loop integral (PID) */
+    float lqi_int;  /* Velocity error integral z (cnt = int e_v dt) */
 } moto_vel_axis_t;
 
 static moto_axis_pid_t roll_pid, pitch_pid;
 static float yaw_rate_filt;
 static moto_vel_axis_t roll_vel, pitch_vel;
 static volatile float roll_vel_offset, pitch_vel_offset;
+static volatile float roll_lqi_v, roll_lqi_z, pitch_lqi_v, pitch_lqi_z;
+static volatile signed char roll_lqi_sat, pitch_lqi_sat;
 static volatile unsigned char drive_mode;
 static volatile float drive_roll_req, drive_pitch_req;
 static float drive_roll_tilt_slew, drive_pitch_tilt_slew;
@@ -46,31 +48,66 @@ static float slew_toward(float current, float target, float max_step)
     return target;
 }
 
-static float median3(float a, float b, float c)
-{
-    if (a > b) { const float t = a; a = b; b = t; }
-    if (b > c) { const float t = b; b = c; c = t; }
-    if (a > b) { const float t = a; a = b; b = t; }
-    return b;
-}
-
 static void reset_vel_axis(moto_vel_axis_t *v)
 {
-    v->h0 = v->h1 = v->clean = v->filt = v->integral = 0.0f;
+    v->clean = v->filt = v->lqi_filt = v->integral = v->lqi_int = 0.0f;
 }
 
 static float filter_vel_25ms(moto_vel_axis_t *v, float raw_cps)
 {
     if (!isfinite(raw_cps)) raw_cps = v->clean;
-    /* 3-point median eliminates isolated 1-tick EMI/edge-chatter spikes completely. */
-    const float med = median3(raw_cps, v->h0, v->h1);
-    v->h1 = v->h0;
-    v->h0 = raw_cps;
-    /* Slew-rate & sanity cap protect against rare multi-tick bursts. */
-    const float step = clamp_symmetric(med - v->clean, MOTO_VEL_MAX_STEP_CPS);
+    /* Slew-rate & sanity cap reject isolated EMI/chatter spikes without 3-point median dead-time. */
+    const float step = clamp_symmetric(raw_cps - v->clean, MOTO_VEL_MAX_STEP_CPS);
     v->clean = clamp_symmetric(v->clean + step, MOTO_VEL_MAX_CPS);
-    v->filt += 0.25f * (v->clean - v->filt);
+    /* Low-lag LPF (~20 ms time constant at 25 ms period) to avoid cascade velocity-loop phase sway. */
+    v->filt += 0.55f * (v->clean - v->filt);
+    v->lqi_filt += 0.55f * (v->clean - v->lqi_filt);
     return v->filt;
+}
+
+static float apply_deadzone(float u, float dz, float limit)
+{
+    if (dz <= 0.0f || fabsf(u) < 1.0f) return clamp_symmetric(u, limit);
+    /* Smooth ramp over [0, 80] PWM prevents hard chattering at zero crossing. */
+    const float mag = fabsf(u);
+    const float scale = (mag < 80.0f) ? (mag / 80.0f) : 1.0f;
+    const float comp = (u > 0.0f) ? (dz * scale) : (-dz * scale);
+    return clamp_symmetric(u + comp, limit);
+}
+
+static void update_lqi_velocity_state(moto_vel_axis_t *v, float v_err,
+                                      unsigned char active, unsigned char freeze_int,
+                                      signed char sat_dir, float k4,
+                                      volatile float *out_v, volatile float *out_z)
+{
+    if (!active)
+    {
+        v->lqi_int = 0.0f;
+        *out_v = 0.0f;
+        *out_z = 0.0f;
+        return;
+    }
+    *out_v = v_err;
+    const float abs_k4 = fabsf(k4);
+    if (abs_k4 <= 1e-6f)
+    {
+        v->lqi_int = 0.0f;
+        *out_z = 0.0f;
+        return;
+    }
+    if (!freeze_int)
+    {
+        /* Conditional anti-windup: freeze integration when k4*v_err pushes further into saturation. */
+        const float delta_u = k4 * v_err;
+        const unsigned char winding_up = (unsigned char)(
+            (sat_dir > 0 && delta_u > 0.0f) || (sat_dir < 0 && delta_u < 0.0f));
+        if (!winding_up)
+        {
+            const float z_limit = MOTO_LQI_I_PWM_LIMIT / abs_k4;
+            v->lqi_int = clamp_symmetric(v->lqi_int + v_err * 0.025f, z_limit);
+        }
+    }
+    *out_z = v->lqi_int;
 }
 
 static void reset_axis(moto_axis_pid_t *axis)
@@ -88,6 +125,8 @@ void moto_pid_reset(void)
     reset_vel_axis(&roll_vel);
     reset_vel_axis(&pitch_vel);
     roll_vel_offset = pitch_vel_offset = 0.0f;
+    roll_lqi_v = roll_lqi_z = pitch_lqi_v = pitch_lqi_z = 0.0f;
+    roll_lqi_sat = pitch_lqi_sat = 0;
     drive_mode = MOTO_DRIVE_TILT;
     drive_roll_req = drive_pitch_req = 0.0f;
     drive_roll_tilt_slew = drive_pitch_tilt_slew = 0.0f;
@@ -158,12 +197,17 @@ void moto_pid_velocity_25ms(float roll_vel_cps, float pitch_vel_cps,
                   moto_parameter[MP_R_VEL_KI] * roll_vel.integral),
                 MOTO_VEL_LEAN_LIMIT);
         }
+        const float r_lqi_err = roll_vel.lqi_filt - drive_roll_vel_slew;
+        update_lqi_velocity_state(&roll_vel, r_lqi_err, 1u, roll_tilt_holding,
+                                  roll_lqi_sat, moto_parameter[MP_R_LQI_K4],
+                                  &roll_lqi_v, &roll_lqi_z);
     }
     else
     {
         drive_roll_vel_slew = 0.0f;
         roll_vel.integral = 0.0f;
         roll_vel_offset = 0.0f;
+        update_lqi_velocity_state(&roll_vel, 0.0f, 0u, 1u, 0, 0.0f, &roll_lqi_v, &roll_lqi_z);
     }
 
     if (pitch_bal_active)
@@ -191,12 +235,17 @@ void moto_pid_velocity_25ms(float roll_vel_cps, float pitch_vel_cps,
                                   moto_parameter[MP_P_VEL_KI] * pitch_vel.integral),
                 MOTO_VEL_LEAN_LIMIT);
         }
+        const float p_lqi_err = pitch_vel.lqi_filt - drive_pitch_vel_slew;
+        update_lqi_velocity_state(&pitch_vel, p_lqi_err, 1u, pitch_tilt_holding,
+                                  pitch_lqi_sat, moto_parameter[MP_P_LQI_K4],
+                                  &pitch_lqi_v, &pitch_lqi_z);
     }
     else
     {
         drive_pitch_vel_slew = 0.0f;
         pitch_vel.integral = 0.0f;
         pitch_vel_offset = 0.0f;
+        update_lqi_velocity_state(&pitch_vel, 0.0f, 0u, 1u, 0, 0.0f, &pitch_lqi_v, &pitch_lqi_z);
     }
 }
 
@@ -215,6 +264,42 @@ static float rate_pid_step(moto_axis_pid_t *axis, float requested_rate, float ra
 
 float moto_pid_balance_2ms(float angle_deg, float rate_dps, float yaw_err_deg, float yaw_rate_dps, unsigned char yaw_mode)
 {
+    if (moto_parameter[MP_CTRL_MODE] >= 0.5f)
+    {
+        float yaw_offset = 0.0f;
+        if (yaw_mode != 0u)
+        {
+            if (roll_pid.angle_divider == 0u)
+                yaw_rate_filt += 0.25f * (yaw_rate_dps - yaw_rate_filt);
+            const float yaw_term = moto_parameter[MP_YAW_RATE_K] * yaw_rate_filt +
+                                   (yaw_mode >= 2u ? moto_parameter[MP_YAW_ANG_K] * yaw_err_deg : 0.0f);
+            yaw_offset = clamp_symmetric(-yaw_term, MOTO_YAW_LEAN_LIMIT);
+        }
+        if (roll_pid.angle_divider == 0u)
+        {
+            const float roll_tilt_target = (drive_mode == MOTO_DRIVE_TILT) ? drive_roll_req : 0.0f;
+            drive_roll_tilt_slew = slew_toward(drive_roll_tilt_slew, roll_tilt_target,
+                                               MOTO_REMOTE_TILT_SLEW_DPS * 0.004f);
+        }
+        roll_pid.angle_divider ^= 1u;
+
+        /* LQI full-state feedback (Roll):
+         * differential = -roll_duty = +(K1*e_theta + K2*rate + K3*e_v + K4*z). */
+        const float target_angle = moto_angle_delta_deg(
+            moto_parameter[MP_ROLL_ZERO] + drive_roll_tilt_slew + yaw_offset, 0.0f);
+        const float e_theta = moto_angle_delta_deg(angle_deg, target_angle);
+        const float k1 = moto_parameter[MP_R_LQI_K1];
+        const float k2 = moto_parameter[MP_R_LQI_K2];
+        const float k3 = moto_parameter[MP_R_LQI_K3];
+        const float k4 = moto_parameter[MP_R_LQI_K4];
+        const float limit = moto_parameter[MP_PWM_LIMIT];
+        const float u_raw = -(k1 * e_theta + k2 * rate_dps + k3 * roll_lqi_v + k4 * roll_lqi_z);
+        roll_lqi_sat = (u_raw <= -limit) ? 1 : ((u_raw >= limit) ? -1 : 0);
+        roll_pid.target_rate = (fabsf(k2) > 1e-3f) ? (-(k1 * e_theta + k3 * roll_lqi_v + k4 * roll_lqi_z) / k2) : 0.0f;
+        roll_pid.rate_duty = apply_deadzone(u_raw, moto_parameter[MP_LQI_DZ], limit);
+        return roll_pid.rate_duty;
+    }
+
     if (roll_pid.angle_divider == 0u)
     {
         /* Positive differential output (left > 0, right < 0) increases Yaw on
@@ -251,6 +336,36 @@ float moto_pid_balance_2ms(float angle_deg, float rate_dps, float yaw_err_deg, f
 
 float moto_pid_pitch_2ms(float pitch_deg, float pitch_rate_dps)
 {
+    if (moto_parameter[MP_CTRL_MODE] >= 0.5f)
+    {
+        if (pitch_pid.angle_divider == 0u)
+        {
+            const float pitch_tilt_target = (drive_mode == MOTO_DRIVE_TILT) ? drive_pitch_req : 0.0f;
+            drive_pitch_tilt_slew = slew_toward(drive_pitch_tilt_slew, pitch_tilt_target,
+                                                MOTO_REMOTE_TILT_SLEW_DPS * 0.004f);
+        }
+        pitch_pid.angle_divider ^= 1u;
+
+        /* LQI full-state feedback (Pitch):
+         * common = pitch_dir_sign * pitch_duty, so velocity term always opposes drift on common. */
+        const float target_angle = moto_angle_delta_deg(
+            moto_parameter[MP_PITCH_ZERO] + drive_pitch_tilt_slew, 0.0f);
+        const float e_theta = moto_angle_delta_deg(pitch_deg, target_angle);
+        const float k1 = moto_parameter[MP_P_LQI_K1];
+        const float k2 = moto_parameter[MP_P_LQI_K2];
+        const float k3 = moto_parameter[MP_P_LQI_K3];
+        const float k4 = moto_parameter[MP_P_LQI_K4];
+        const float limit = moto_parameter[MP_P_PWM_LIMIT];
+        const float pitch_dir_sign = (moto_parameter[MP_P_DIR] != 0.0f) ? -1.0f : 1.0f;
+        const float u_vel = k3 * pitch_lqi_v + k4 * pitch_lqi_z;
+        const float u_raw = -(k1 * e_theta + k2 * pitch_rate_dps) + pitch_dir_sign * u_vel;
+        const float common_raw = pitch_dir_sign * u_raw;
+        pitch_lqi_sat = (common_raw >= limit) ? 1 : ((common_raw <= -limit) ? -1 : 0);
+        pitch_pid.target_rate = (fabsf(k2) > 1e-3f) ? ((-k1 * e_theta + pitch_dir_sign * u_vel) / k2) : 0.0f;
+        pitch_pid.rate_duty = apply_deadzone(u_raw, moto_parameter[MP_LQI_DZ], limit);
+        return pitch_pid.rate_duty;
+    }
+
     if (pitch_pid.angle_divider == 0u)
     {
         const float pitch_tilt_target = (drive_mode == MOTO_DRIVE_TILT) ? drive_pitch_req : 0.0f;
