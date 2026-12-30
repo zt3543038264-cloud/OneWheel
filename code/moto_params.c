@@ -46,10 +46,10 @@ const moto_parameter_desc moto_parameter_table[MP_COUNT] = {
     {"r_enc_dir",       "R Enc Dir",      "Motor", (MOTO_RIGHT_ENC_SIGN < 0) ? 1.0f : 0.0f, 0, 1, 1, 1},
     {"l_dz",            "L Deadzone",     "Motor", MOTO_LEFT_DZ_DEFAULT, 0, 2500, 50, 1},
     {"r_dz",            "R Deadzone",     "Motor", MOTO_RIGHT_DZ_DEFAULT, 0, 2500, 50, 1},
-    {"m_vel_kp",        "M Vel KP",       "PIMode",  MOTO_M_VEL_KP, 0, 100, .5f, 0},
-    {"m_vel_ki",        "M Vel KI",       "PIMode",  MOTO_M_VEL_KI, 0, 500, 1, 0},
-    {"m_vel_kff",       "M Vel Kff",      "PIMode",  MOTO_M_VEL_KFF, 0, 50, .2f, 0},
-    {"m_vel_lim",       "M Vel Lim",      "PIMode",  MOTO_M_VEL_LIM, 100, 2000, 50, 1},
+    {"m_vel_kp",        "M Vel KP",       "PIMode",  MOTO_M_VEL_KP, 0, 20, .05f, 0},
+    {"m_vel_ki",        "M Vel KI",       "PIMode",  MOTO_M_VEL_KI, 0, 200, .5f, 0},
+    {"m_vel_kff",       "M Vel Kff",      "PIMode",  MOTO_M_VEL_KFF, 0, 5, .02f, 0},
+    {"m_vel_lim",       "M Vel Lim",      "PIMode",  MOTO_M_VEL_LIM, 200, 12000, 200, 1},
     {"m_acc_scale",     "Acc Scale",      "PIMode",  MOTO_M_ACC_SCALE, .05f, 20, .05f, 0},
     {"pi_r_rate_kp",    "Rate KP",        "PIRoll",  MOTO_PI_R_RATE_KP, 0, 200, .5f, 0},
     {"pi_r_rate_ki",    "Rate KI",        "PIRoll",  MOTO_PI_R_RATE_KI, 0, 20, .05f, 0},
@@ -63,6 +63,8 @@ const moto_parameter_desc moto_parameter_table[MP_COUNT] = {
     {"pi_p_ang_kd",     "P Angle KD",     "PIPitch", MOTO_PI_P_ANGLE_KD, 0, 200, 1, 0},
     {"pi_p_vel_kp",     "P Vel KP",       "PIPitch", MOTO_PI_P_VEL_KP, -0.5f, 0.5f, .001f, 0},
     {"pi_p_vel_ki",     "P Vel KI",       "PIPitch", MOTO_PI_P_VEL_KI, -0.5f, 0.5f, .001f, 0},
+    {"tri_amp",         "Tri Amp",        "PIMode",  4000.0f, 200.0f, 10000.0f, 200.0f, 1},
+    {"tri_period",      "Tri Period",     "PIMode",  4.0f, 0.5f, 10.0f, 0.5f, 0},
 };
 float moto_parameter[MP_COUNT];
 static float stored[MP_COUNT];
@@ -70,7 +72,9 @@ static uint8 has_saved;
 static uint32 parameter_revision;
 
 #define RECORD_MAGIC 0x4d323642u
-#define RECORD_VERSION 11u
+#define RECORD_VERSION 12u
+#define LEGACY_V11_VERSION 11u
+#define LEGACY_V11_PARAM_COUNT 58u
 #define LEGACY_V10_VERSION 10u
 #define LEGACY_V10_PARAM_COUNT 41u
 #define LEGACY_V9_VERSION 9u
@@ -128,6 +132,7 @@ static uint8 read_record(unsigned page,uint32 *words)
     unsigned params;
     uint8 has_axis_slot=0;
     if (words[1]==RECORD_VERSION) params=MP_COUNT;
+    else if (words[1]==LEGACY_V11_VERSION) params=LEGACY_V11_PARAM_COUNT;
     else if (words[1]==LEGACY_V10_VERSION) params=LEGACY_V10_PARAM_COUNT;
     else if (words[1]==LEGACY_V9_VERSION) params=LEGACY_V9_PARAM_COUNT;
     else if (words[1]==LEGACY_V8_VERSION) params=LEGACY_V8_PARAM_COUNT;

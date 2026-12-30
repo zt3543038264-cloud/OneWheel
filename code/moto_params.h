@@ -21,6 +21,7 @@ typedef enum {
     MP_PI_R_VEL_KP, MP_PI_R_VEL_KI,
     MP_PI_P_RATE_KP, MP_PI_P_RATE_KI, MP_PI_P_ANGLE_KP, MP_PI_P_ANGLE_KD,
     MP_PI_P_VEL_KP, MP_PI_P_VEL_KI,
+    MP_TRI_AMP, MP_TRI_PERIOD,
     MP_COUNT
 } moto_parameter_id;
 

@@ -145,6 +145,8 @@ int main(void) {
 
     /* 3. Mode 2 integration: tilting positive integrates negative target wheel velocity (clamped to limit). */
     moto_parameter[MP_PI_R_ANGLE_KD] = 0.0f;
+    moto_parameter[MP_M_ACC_SCALE] = 1.0f;
+    moto_parameter[MP_PI_R_RATE_KI] = 0.8f;
     moto_pid_reset();
     float v_last = 0.0f;
     for (int i = 0; i < 100; ++i) {
@@ -153,6 +155,9 @@ int main(void) {
     assert(v_last < -50.0f && v_last >= -MOTO_M_VEL_LIM);
 
     /* 4. Independent 5 ms motor velocity PI loop overcomes simulated 900-PWM static deadzone. */
+    moto_parameter[MP_M_VEL_KP] = 4.0f;
+    moto_parameter[MP_M_VEL_KI] = 25.0f;
+    moto_parameter[MP_M_VEL_KFF] = 3.0f;
     moto_pid_reset();
     float spd_l = 0.0f, spd_r = 0.0f;
     moto_pid_motor_vel_targets(200.0f, -200.0f);
@@ -173,6 +178,9 @@ int main(void) {
     assert(moto_pid_motor_pwm_left() == 0.0f && moto_pid_motor_pwm_right() == 0.0f);
 
     /* 6. Anti-windup: stalled wheel must clamp at +/-MOTO_PWM_MAX and unwind immediately when error reverses. */
+    moto_parameter[MP_M_VEL_KP] = 4.0f;
+    moto_parameter[MP_M_VEL_KI] = 25.0f;
+    moto_parameter[MP_M_VEL_KFF] = 3.0f;
     moto_pid_motor_vel_targets(400.0f, 0.0f);
     for (int i = 0; i < 200; ++i) {
         moto_pid_motor_vel_5ms(0.0f, 0.0f, 1u);

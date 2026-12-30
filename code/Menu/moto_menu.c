@@ -18,7 +18,7 @@ enum { PAGE_ROOT, PAGE_PID, PAGE_LQI, PAGE_ROLL_PID, PAGE_PITCH_PID, PAGE_YAW_PI
        PAGE_ATTITUDE, PAGE_MOTOR, PAGE_GATE, PAGE_NAV, PAGE_TOF_AVOID, PAGE_WIFI, PAGE_STORAGE };
 enum { ACT_BALANCE, ACT_ROLL_RATE, ACT_ROLL_BAL, ACT_PITCH_RATE, ACT_PITCH_BAL,
        ACT_YAW_RATE, ACT_ROLL_YAW, ACT_MOTOR_LEFT, ACT_MOTOR_RIGHT, ACT_MOTOR_BOTH,
-       ACT_VEL_TEST, ACT_GATE_NAV, ACT_TOF_AVOID, ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI,
+       ACT_VEL_TEST, ACT_TRI_TEST, ACT_GATE_NAV, ACT_TOF_AVOID, ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI,
        ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
 /* IPS200 in portrait, 240 x 320 with 8 x 16 characters. */
 #define UI_COLUMNS     30u
@@ -48,6 +48,10 @@ static int motor_pwm[2];
 static const moto_parameter_desc motor_pwm_desc[2] = {
     {"", "Left PWM", "Motor", 0, -MOTO_JOG_PWM_LIMIT, MOTO_JOG_PWM_LIMIT, 100, 1},
     {"", "Right PWM", "Motor", 0, -MOTO_JOG_PWM_LIMIT, MOTO_JOG_PWM_LIMIT, 100, 1}
+};
+static int vel_test_target = 4000;
+static const moto_parameter_desc vel_test_desc = {
+    "", "Test Vel", "PIMode", 4000.0f, -10000.0f, 10000.0f, 200.0f, 1
 };
 static uint32 last_draw, last_revision, notice_ms, confirm_ms, zero_ms, release_ms;
 static uint8 dirty, last_active, zero_count, zero_pending, ignore_enter, release_seen;
@@ -110,10 +114,17 @@ static uint8 is_motor_pwm_param(const moto_parameter_desc *d)
     return (uint8)(d >= motor_pwm_desc && d < motor_pwm_desc + 2u);
 }
 
+static uint8 is_vel_test_param(const moto_parameter_desc *d)
+{
+    return (uint8)(d == &vel_test_desc);
+}
+
 static float parameter_value(const Menu_Item *node)
 {
     const moto_parameter_desc *d=node->data;
-    return is_motor_pwm_param(d) ? (float)motor_pwm[d-motor_pwm_desc] : moto_parameter[d-moto_parameter_table];
+    if (is_motor_pwm_param(d)) return (float)motor_pwm[d-motor_pwm_desc];
+    if (is_vel_test_param(d)) return (float)vel_test_target;
+    return moto_parameter[d-moto_parameter_table];
 }
 
 /* Adapted from the previous OneWheel menu: each Up/Down applies one step. */
@@ -124,6 +135,7 @@ static void edit_current_parameter(float direction)
     if (value<d->minimum) value=d->minimum;
     if (value>d->maximum) value=d->maximum;
     if (is_motor_pwm_param(d)) motor_pwm[d-motor_pwm_desc]=(int)value;
+    else if (is_vel_test_param(d)) vel_test_target=(int)value;
     else (void)moto_params_set((unsigned)(d-moto_parameter_table),value);
     dirty=1;
 }
@@ -149,7 +161,9 @@ void moto_menu_init(void)
     Menu_Item *pi_mode=folder(pid,"PI Mode",PAGE_PI_MODE);
     Menu_Item *motor_pi=folder(pi_mode,"Motor PI",PAGE_MOTOR_PI);
     for (unsigned i=MP_M_VEL_KP;i<=MP_M_ACC_SCALE;++i) item_param(motor_pi,i);
-    action(motor_pi,"Test Vel (200)",ACT_VEL_TEST);
+    (void)Menu_Tree_Add(motor_pi,vel_test_desc.label,MENU_Parameter,PAGE_MOTOR_PI,0,&vel_test_desc);
+    action(motor_pi,"Start Vel Test",ACT_VEL_TEST);
+    action(motor_pi,"Start Tri Test",ACT_TRI_TEST);
     action(motor_pi,"Save to Flash",ACT_SAVE);
     add_back(motor_pi);
 
@@ -564,7 +578,10 @@ static void run_action(uint8 id,uint32 now)
         break;
     }
     case ACT_VEL_TEST:
-        message(moto_vel_test_request(200,200)?"VEL TEST 200 p/s":"START BLOCKED",now);
+        message(moto_vel_test_request(vel_test_target,vel_test_target)?"VEL TEST RUNNING":"START BLOCKED",now);
+        break;
+    case ACT_TRI_TEST:
+        message(moto_tri_test_request()?"TRI TEST RUNNING":"START BLOCKED",now);
         break;
     case ACT_ZERO:
         zero_pending=1;

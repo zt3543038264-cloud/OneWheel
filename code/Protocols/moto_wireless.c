@@ -102,7 +102,8 @@ static int pid_mask_bit(const char *name)
     if (!strcmp(name, "lqi_dz")) return 25;
     if (!strncmp(name, "pi_r_", 5)) return 26;
     if (!strncmp(name, "pi_p_", 5)) return 27;
-    if (!strncmp(name, "m_vel_", 6) || !strcmp(name, "m_acc_scale")) return 28;
+    if (!strncmp(name, "m_vel_", 6) || !strcmp(name, "m_acc_scale") ||
+        !strcmp(name, "tri_amp") || !strcmp(name, "tri_period")) return 28;
     return -1;
 }
 
@@ -114,6 +115,7 @@ static uint8 param_dangerous(const moto_parameter_desc *d)
 
 static uint32 current_pid_mask(const moto_status_t *s)
 {
+    if (s->vel_test) return (1u << 28); /* MOTO_VEL_TEST: allow live m_vel_* and tri_* tuning */
     if (s->motor_test) return 0u;
     uint32 mask = 0u;
     if (s->roll_on || !s->active)

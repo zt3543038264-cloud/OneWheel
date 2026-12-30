@@ -23,6 +23,7 @@ typedef struct {
 } moto_vel_axis_t;
 
 typedef struct {
+    float clean;
     float filt;
     float integral;
     float target_cps;
@@ -128,7 +129,7 @@ static void reset_axis(moto_axis_pid_t *axis)
 
 static void reset_motor_pi(moto_motor_pi_t *m)
 {
-    m->filt = m->integral = m->target_cps = m->pwm = 0.0f;
+    m->clean = m->filt = m->integral = m->target_cps = m->pwm = 0.0f;
 }
 
 unsigned char moto_pid_ctrl_mode(void)
@@ -174,8 +175,10 @@ static void step_motor_pi(moto_motor_pi_t *m, float meas_cps, unsigned char acti
         reset_motor_pi(m);
         return;
     }
-    if (!isfinite(meas_cps)) meas_cps = m->filt;
-    m->filt += 0.5f * (meas_cps - m->filt);
+    if (!isfinite(meas_cps)) meas_cps = m->clean;
+    const float step = clamp_symmetric(meas_cps - m->clean, MOTO_VEL_MAX_STEP_CPS);
+    m->clean = clamp_symmetric(m->clean + step, MOTO_VEL_MAX_CPS);
+    m->filt += 0.5f * (m->clean - m->filt);
     const float tgt = m->target_cps;
     const float err = tgt - m->filt;
     const float kp = moto_parameter[MP_M_VEL_KP];
