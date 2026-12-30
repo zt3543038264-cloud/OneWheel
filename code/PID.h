@@ -16,6 +16,7 @@ enum {
 };
 
 void moto_pid_reset(void);
+unsigned char moto_pid_ctrl_mode(void);
 void moto_pid_set_drive(unsigned char mode, float roll_cmd, float pitch_cmd);
 float moto_pid_roll_cmd_deg(void);
 float moto_pid_pitch_cmd_deg(void);
@@ -23,6 +24,11 @@ float moto_pid_pitch_cmd_deg(void);
  * roll_vel_cps = 0.5*(speed_L - speed_R), pitch_vel_cps = 0.5*(speed_L + speed_R). */
 void moto_pid_velocity_5ms(float roll_vel_cps, float pitch_vel_cps,
                            unsigned char roll_bal_active, unsigned char pitch_bal_active);
+/* Independent 5 ms left/right motor velocity PI inner loop (used in Ctrl Mode 2 / VEL TEST). */
+void moto_pid_motor_vel_targets(float left_tgt_cps, float right_tgt_cps);
+void moto_pid_motor_vel_5ms(float left_meas_cps, float right_meas_cps, unsigned char active);
+float moto_pid_motor_pwm_left(void);
+float moto_pid_motor_pwm_right(void);
 /* Call every 2 ms with a body angle in degrees, its rate in deg/s, and
  * optional yaw outer-loop error (deg) and rate (deg/s):
  * yaw_mode: 0 = disabled (default), 1 = yaw rate damping only, 2 = yaw rate + angle. */

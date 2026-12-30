@@ -46,6 +46,7 @@ uint8 moto_pitch_balance_test_request(void);
 uint8 moto_yaw_rate_test_request(void);
 uint8 moto_roll_yaw_test_request(void);
 uint8 moto_motor_test_request(int left_pwm,int right_pwm);
+uint8 moto_vel_test_request(int left_cps,int right_cps);
 void moto_stop_request(void);
 uint8 moto_take_stop_key(void);
 uint8 moto_recalibrate_imu(void);

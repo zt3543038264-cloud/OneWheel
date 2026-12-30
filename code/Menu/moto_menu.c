@@ -13,11 +13,13 @@
 #include <math.h>
 #include <stdio.h>
 
-enum { PAGE_ROOT, PAGE_PID, PAGE_LQI, PAGE_ROLL_PID, PAGE_PITCH_PID, PAGE_YAW_PID, PAGE_ZERO,
+enum { PAGE_ROOT, PAGE_PID, PAGE_LQI, PAGE_ROLL_PID, PAGE_PITCH_PID, PAGE_YAW_PID,
+       PAGE_PI_MODE, PAGE_MOTOR_PI, PAGE_PI_ROLL, PAGE_PI_PITCH, PAGE_ZERO,
        PAGE_ATTITUDE, PAGE_MOTOR, PAGE_GATE, PAGE_NAV, PAGE_TOF_AVOID, PAGE_WIFI, PAGE_STORAGE };
 enum { ACT_BALANCE, ACT_ROLL_RATE, ACT_ROLL_BAL, ACT_PITCH_RATE, ACT_PITCH_BAL,
        ACT_YAW_RATE, ACT_ROLL_YAW, ACT_MOTOR_LEFT, ACT_MOTOR_RIGHT, ACT_MOTOR_BOTH,
-       ACT_GATE_NAV, ACT_TOF_AVOID, ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI, ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
+       ACT_VEL_TEST, ACT_GATE_NAV, ACT_TOF_AVOID, ACT_ZERO, ACT_IMU, ACT_TOF, ACT_WIFI,
+       ACT_SAVE, ACT_LOAD, ACT_DEFAULTS };
 /* IPS200 in portrait, 240 x 320 with 8 x 16 characters. */
 #define UI_COLUMNS     30u
 #define UI_CHAR_WIDTH   8u
@@ -142,8 +144,33 @@ void moto_menu_init(void)
     Menu_Item *root=folder(0,"OneWheel V2.6",PAGE_ROOT);
     action(root,"Start balance",ACT_BALANCE);
     Menu_Item *pid=folder(root,"PID",PAGE_PID);
+    item_param(pid,MP_CTRL_MODE);
+
+    Menu_Item *pi_mode=folder(pid,"PI Mode",PAGE_PI_MODE);
+    Menu_Item *motor_pi=folder(pi_mode,"Motor PI",PAGE_MOTOR_PI);
+    for (unsigned i=MP_M_VEL_KP;i<=MP_M_ACC_SCALE;++i) item_param(motor_pi,i);
+    action(motor_pi,"Test Vel (200)",ACT_VEL_TEST);
+    action(motor_pi,"Save to Flash",ACT_SAVE);
+    add_back(motor_pi);
+
+    Menu_Item *pi_roll=folder(pi_mode,"PI Roll",PAGE_PI_ROLL);
+    for (unsigned i=MP_PI_R_RATE_KP;i<=MP_PI_R_VEL_KI;++i) item_param(pi_roll,i);
+    action(pi_roll,"Balance Test",ACT_ROLL_BAL);
+    action(pi_roll,"Save to Flash",ACT_SAVE);
+    add_back(pi_roll);
+
+    Menu_Item *pi_pitch=folder(pi_mode,"PI Pitch",PAGE_PI_PITCH);
+    for (unsigned i=MP_PI_P_RATE_KP;i<=MP_PI_P_VEL_KI;++i) item_param(pi_pitch,i);
+    action(pi_pitch,"Balance Test",ACT_PITCH_BAL);
+    action(pi_pitch,"Save to Flash",ACT_SAVE);
+    add_back(pi_pitch);
+
+    action(pi_mode,"Dual Balance",ACT_BALANCE);
+    action(pi_mode,"Save to Flash",ACT_SAVE);
+    add_back(pi_mode);
+
     Menu_Item *lqi=folder(pid,"LQI",PAGE_LQI);
-    for (unsigned i=MP_CTRL_MODE;i<=MP_LQI_DZ;++i) item_param(lqi,i);
+    for (unsigned i=MP_R_LQI_K1;i<=MP_LQI_DZ;++i) item_param(lqi,i);
     action(lqi,"Roll Balance",ACT_ROLL_BAL);
     action(lqi,"Pitch Balance",ACT_PITCH_BAL);
     action(lqi,"Dual Balance",ACT_BALANCE);
@@ -270,7 +297,10 @@ static void draw_list(const moto_status_t *s)
             d==&moto_parameter_table[MP_RIGHT_ENC_DIR])
             (void)snprintf(value,sizeof(value),"%s",setting!=0.0f?"-1":"+1");
         else if (d==&moto_parameter_table[MP_CTRL_MODE])
-            (void)snprintf(value,sizeof(value),"%s",setting>=0.5f?"LQI":"PID");
+        {
+            const unsigned char cm = moto_pid_ctrl_mode();
+            (void)snprintf(value,sizeof(value),"%s",cm==2u?"PI Mode":cm==1u?"LQI":"PID");
+        }
         else
             (void)snprintf(value,sizeof(value),"%.*f",decimals,(double)setting);
         show_columns(y,text,color,value,editing==node?RGB565_RED:RGB565_GREEN);
@@ -305,9 +335,37 @@ static void draw(uint32 now,uint8 redraw)
         show_line(261,s.imu_fault,RGB565_RED);
         break;
     case PAGE_PID:
+    {
+        const unsigned char cm = moto_pid_ctrl_mode();
         show_columns(165,"Controller",RGB565_WHITE,
-                     moto_parameter[MP_CTRL_MODE]>=0.5f?"LQI (4-state)":"Cascade PID",RGB565_CYAN);
+                     cm==2u?"PI Mode (4-loop)":cm==1u?"LQI (4-state)":"Cascade PID",RGB565_CYAN);
         show_columns(252,"State",RGB565_WHITE,s.state,s.active?RGB565_GREEN:RGB565_GRAY);
+        break;
+    }
+    case PAGE_PI_MODE:
+        show_columns(165,"Mode",RGB565_WHITE,
+                     moto_pid_ctrl_mode()==2u?"ACTIVE":"Set Ctrl Mode=2",
+                     moto_pid_ctrl_mode()==2u?RGB565_GREEN:RGB565_YELLOW);
+        (void)snprintf(line,sizeof(line),"%+d / %+d",s.speed_left,s.speed_right);
+        show_columns(232,"SPD L/R p/s",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(252,"PI Mode",RGB565_WHITE,s.state,s.active?RGB565_GREEN:RGB565_GRAY);
+        break;
+    case PAGE_MOTOR_PI:
+        (void)snprintf(line,sizeof(line),"%+d / %+d",s.speed_left,s.speed_right);
+        show_columns(196,"SPD L / R",RGB565_WHITE,line,RGB565_CYAN);
+        (void)snprintf(line,sizeof(line),"%u / %u",(unsigned)s.pwm_left,(unsigned)s.pwm_right);
+        show_columns(214,"PWM L / R",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(252,"Motor PI",RGB565_WHITE,s.state,s.active?RGB565_GREEN:RGB565_GRAY);
+        break;
+    case PAGE_PI_ROLL:
+        (void)snprintf(line,sizeof(line),"%+.1f / %+.1f",(double)s.roll_rate,(double)s.target_rate);
+        show_columns(232,"R Rate Act/Tgt",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(252,"PI Roll",RGB565_WHITE,s.state,s.active?RGB565_GREEN:RGB565_GRAY);
+        break;
+    case PAGE_PI_PITCH:
+        (void)snprintf(line,sizeof(line),"%+.1f / %+.1f",(double)s.pitch_rate,(double)s.pitch_target_rate);
+        show_columns(232,"P Rate Act/Tgt",RGB565_WHITE,line,RGB565_CYAN);
+        show_columns(252,"PI Pitch",RGB565_WHITE,s.state,s.active?RGB565_GREEN:RGB565_GRAY);
         break;
     case PAGE_LQI:
         (void)snprintf(line,sizeof(line),"%+d / %+d",s.speed_left,s.speed_right);
@@ -505,6 +563,9 @@ static void run_action(uint8 id,uint32 now)
                 moto_motor_test_request(left,right)?"PWM TEST RUNNING":"START BLOCKED",now);
         break;
     }
+    case ACT_VEL_TEST:
+        message(moto_vel_test_request(200,200)?"VEL TEST 200 p/s":"START BLOCKED",now);
+        break;
     case ACT_ZERO:
         zero_pending=1;
         zero_count=0;

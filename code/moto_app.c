@@ -22,6 +22,7 @@ enum {
     MOTO_YAW_RATE_TEST,
     MOTO_ROLL_YAW_TEST,
     MOTO_MOTOR_TEST,
+    MOTO_VEL_TEST,
     MOTO_TILT,
     MOTO_IMU_WAIT,
     MOTO_GATE_NAV,
@@ -66,6 +67,7 @@ static uint8 nav_ready(uint32 now)
     return nav_command.usable && !nav_command.saturated && now - nav_command.sample_ms <= GATE_NAV_MAX_AGE_MS;
 }
 static int motor_test_left, motor_test_right;
+static int vel_test_left, vel_test_right;
 static volatile uint8 remote_mode, remote_seen, remote_has_cmd;
 static volatile float remote_roll_cmd, remote_pitch_cmd;
 static volatile uint32 remote_rx_ms;
@@ -108,7 +110,7 @@ static uint8 output_active(void)
                    state == MOTO_ROLL_RATE_TEST || state == MOTO_ROLL_BAL_TEST ||
                    state == MOTO_PITCH_RATE_TEST || state == MOTO_PITCH_BAL_TEST ||
                    state == MOTO_YAW_RATE_TEST || state == MOTO_ROLL_YAW_TEST ||
-                   state == MOTO_MOTOR_TEST);
+                   state == MOTO_MOTOR_TEST || state == MOTO_VEL_TEST);
 }
 enum { IMU_START_FAILED, IMU_CALIBRATING, IMU_WARMING, IMU_READY, IMU_FAILED };
 static volatile uint8 imu_phase;
@@ -241,17 +243,22 @@ void moto_encoder_tick_5ms(void)
 
     const float left_norm = (float)encoder_left * MOTO_LEFT_ENC_SCALE;
     const float right_norm = (float)encoder_right * MOTO_RIGHT_ENC_SCALE;
+    const float speed_l = left_norm * 200.0f;
+    const float speed_r = right_norm * 200.0f;
+    const uint8 cur = state;
+    const uint8 pi_active = (uint8)(
+        cur == MOTO_VEL_TEST ||
+        (output_active() && cur != MOTO_MOTOR_TEST && !mode_is_rate_test(cur) &&
+         moto_pid_ctrl_mode() == 2u));
+    moto_pid_motor_vel_5ms(speed_l, speed_r, pi_active);
 
-    if (state == MOTO_GATE_NAV && nav_run.phase < NAV_HOLD)
+    if (cur == MOTO_GATE_NAV && nav_run.phase < NAV_HOLD)
     {
         /* Same polarity as the Pitch velocity feedback in PID.c (512-line equivalent). */
         const float sum = left_norm + right_norm;
         nav_forward_acc += moto_parameter[MP_P_DIR] != 0.0f ? sum : -sum;
         nav_forward = (int32_t)roundf(nav_forward_acc);
     }
-    const float speed_l = left_norm * 200.0f;
-    const float speed_r = right_norm * 200.0f;
-    const uint8 cur = state;
     const uint8 roll_bal = (uint8)(mode_uses_roll(cur) && !mode_is_rate_test(cur));
     const uint8 pitch_bal = (uint8)(mode_uses_pitch(cur) && !mode_is_rate_test(cur));
     moto_pid_velocity_5ms(0.5f * (speed_l - speed_r), 0.5f * (speed_l + speed_r),
@@ -282,6 +289,11 @@ void moto_control_tick_2ms(void)
             const uint8 pitch_bad = (uint8)(req_pitch && (!isfinite(pitch_tilt) || !isfinite(att.pitch_rate) || pitch_tilt > MOTO_START_TILT_DEG));
             if (requested==MOTO_MOTOR_TEST)
                 state=MOTO_MOTOR_TEST;
+            else if (requested==MOTO_VEL_TEST)
+            {
+                moto_pid_reset();
+                state=MOTO_VEL_TEST;
+            }
             else if (imu_phase != IMU_READY) stop_control(MOTO_IMU_WAIT);
             else if (roll_bad || pitch_bad) stop_control(MOTO_TILT);
             else
@@ -306,6 +318,13 @@ void moto_control_tick_2ms(void)
     {
         drive_channel(MOTO_LEFT_PWM,MOTO_LEFT_DIR,&left_output,left_pwm_sign*(float)motor_test_left);
         drive_channel(MOTO_RIGHT_PWM,MOTO_RIGHT_DIR,&right_output,right_pwm_sign*(float)motor_test_right);
+        return;
+    }
+    if (state==MOTO_VEL_TEST)
+    {
+        moto_pid_motor_vel_targets((float)vel_test_left, (float)vel_test_right);
+        drive_channel(MOTO_LEFT_PWM,MOTO_LEFT_DIR,&left_output,left_pwm_sign*moto_pid_motor_pwm_left());
+        drive_channel(MOTO_RIGHT_PWM,MOTO_RIGHT_DIR,&right_output,right_pwm_sign*moto_pid_motor_pwm_right());
         return;
     }
     if (!output_active()) return;
@@ -383,6 +402,20 @@ void moto_control_tick_2ms(void)
         stop_control(MOTO_IMU_WAIT);
         return;
     }
+    if (moto_pid_ctrl_mode() == 2u && !mode_is_rate_test(state))
+    {
+        const float vlim = moto_parameter[MP_M_VEL_LIM];
+        float v_left = common + differential;
+        float v_right = common - differential;
+        if (v_left > vlim) v_left = vlim;
+        else if (v_left < -vlim) v_left = -vlim;
+        if (v_right > vlim) v_right = vlim;
+        else if (v_right < -vlim) v_right = -vlim;
+        moto_pid_motor_vel_targets(v_left, v_right);
+        drive_channel(MOTO_LEFT_PWM, MOTO_LEFT_DIR, &left_output, left_pwm_sign * moto_pid_motor_pwm_left());
+        drive_channel(MOTO_RIGHT_PWM, MOTO_RIGHT_DIR, &right_output, right_pwm_sign * moto_pid_motor_pwm_right());
+        return;
+    }
     const float left_cmd = apply_motor_deadzone(common + differential, moto_parameter[MP_LEFT_DZ]);
     const float right_cmd = apply_motor_deadzone(common - differential, moto_parameter[MP_RIGHT_DZ]);
     drive_channel(MOTO_LEFT_PWM, MOTO_LEFT_DIR, &left_output, left_pwm_sign * left_cmd);
@@ -405,7 +438,7 @@ void moto_status_snapshot(moto_status_t *out)
     out->pwm_left=left_output.duty; out->pwm_right=right_output.duty;
     out->dir_left=left_output.dir; out->dir_right=right_output.dir;
     out->active=output_active();
-    out->motor_test=(uint8)(state==MOTO_MOTOR_TEST);
+    out->motor_test=(uint8)(state==MOTO_MOTOR_TEST || state==MOTO_VEL_TEST);
     out->rate_test=mode_is_rate_test(state);
     out->roll_on=mode_uses_roll(state);
     out->pitch_on=mode_uses_pitch(state);
@@ -413,7 +446,8 @@ void moto_status_snapshot(moto_status_t *out)
     out->imu_bits=(uint8)((imu_phase!=IMU_START_FAILED ? 1u : 0u) |
         (imu_calib_state()==IMU_CALIB_OK ? 2u : 0u) | (!imu_link_lost() ? 4u : 0u));
     out->att_bits=(uint8)((attitude_converged() ? 1u : 0u) | (attitude_diverged() ? 2u : 0u));
-    out->state=out->motor_test ? "PWM TEST" :
+    out->state=state==MOTO_VEL_TEST ? "VEL TEST" :
+               state==MOTO_MOTOR_TEST ? "PWM TEST" :
                state==MOTO_ROLL_RATE_TEST ? "ROLL RATE" :
                state==MOTO_ROLL_BAL_TEST ? "ROLL BAL" :
                state==MOTO_PITCH_RATE_TEST ? "PITCH RATE" :
@@ -571,6 +605,23 @@ uint8 moto_motor_test_request(int left_pwm,int right_pwm)
         motor_test_left=left_pwm;
         motor_test_right=right_pwm;
         start_requested=MOTO_MOTOR_TEST;
+    }
+    interrupt_global_enable(irq);
+    return allowed;
+}
+
+uint8 moto_vel_test_request(int left_cps,int right_cps)
+{
+    if ((!left_cps && !right_cps) || left_cps < -2000 ||
+        left_cps > 2000 || right_cps < -2000 ||
+        right_cps > 2000) return 0;
+    const uint32 irq=interrupt_global_disable();
+    const uint8 allowed=moto_stopped() && !stop_requested;
+    if (allowed)
+    {
+        vel_test_left=left_cps;
+        vel_test_right=right_cps;
+        start_requested=MOTO_VEL_TEST;
     }
     interrupt_global_enable(irq);
     return allowed;
