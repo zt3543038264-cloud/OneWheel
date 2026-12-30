@@ -15,6 +15,7 @@ typedef enum {
     MP_P_LQI_K1, MP_P_LQI_K2, MP_P_LQI_K3, MP_P_LQI_K4,
     MP_LQI_DZ,
     MP_LEFT_DIR, MP_RIGHT_DIR, MP_LEFT_ENC_DIR, MP_RIGHT_ENC_DIR,
+    MP_LEFT_DZ, MP_RIGHT_DZ,
     MP_COUNT
 } moto_parameter_id;
 

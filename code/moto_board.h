@@ -9,6 +9,9 @@
 /* Logical +PWM spins both wheels in the same forward direction (left inverted). */
 #define MOTO_LEFT_PWM_SIGN   (-1.0f)
 #define MOTO_RIGHT_PWM_SIGN  (+1.0f)
+/* Per-wheel static deadzone compensation defaults (~80% of measured breakaway PWM: L~800, R~1000). */
+#define MOTO_LEFT_DZ_DEFAULT  (650.0f)
+#define MOTO_RIGHT_DZ_DEFAULT (850.0f)
 #define MOTO_PWM_HZ          500u
 #define MOTO_PWM_MAX         9800u
 
@@ -71,8 +74,8 @@
 #define MOTO_P_VEL_KI         0.0f
 #define MOTO_VEL_LEAN_LIMIT   5.0f
 #define MOTO_VEL_I_LIMIT      2000.0f
-#define MOTO_VEL_MAX_STEP_CPS 320.0f   /* Max plausible velocity change per 25 ms (8 cnt/25ms) */
-#define MOTO_VEL_MAX_CPS      1600.0f  /* Absolute velocity sanity cap (40 cnt/25ms) */
+#define MOTO_VEL_MAX_STEP_CPS 12000.0f /* Max plausible velocity change per 5 ms (60 cnt/5ms) */
+#define MOTO_VEL_MAX_CPS      60000.0f /* Absolute velocity sanity cap (~120 rev/s on 512-line equiv) */
 
 /* Dual-axis LQI controller defaults (0=Cascade PID, 1=LQI full-state + velocity integral). */
 #define MOTO_CTRL_MODE_DEFAULT 1.0f

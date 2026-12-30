@@ -22,7 +22,7 @@ void initial_all(void)
     moto_app_init();
 
     pit_ms_init(CCU60_CH0, 5);
-    pit_ms_init(CCU60_CH1, 25);
+    pit_ms_init(CCU60_CH1, 5);
     pit_ms_init(CCU61_CH0, 2);
     pit_ms_init(CCU61_CH1, 1);
 }

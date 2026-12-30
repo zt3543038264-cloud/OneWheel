@@ -34,6 +34,7 @@ static gate_run_t nav_run;
 static uint8 nav_settling;
 static uint32 nav_unstable_ms;
 static volatile int32_t nav_forward;
+static float nav_forward_acc;
 static tof_avoid_state_t tof_avoid_state;
 static volatile tof_avoid_command_t tof_avoid_cmd;
 
@@ -119,6 +120,18 @@ typedef struct {
     uint16 duty;
 } motor_output_t;
 
+static float apply_motor_deadzone(float cmd, float dz)
+{
+    if (dz <= 0.0f) return cmd;
+    const float mag = fabsf(cmd);
+    if (mag < 2.0f) return 0.0f;
+    /* Smooth linear ramp over [0, 80] PWM prevents zero-crossing chatter while
+     * jumping across asymmetric left/right motor breakaway deadzones. */
+    const float scale = (mag < 80.0f) ? (mag / 80.0f) : 1.0f;
+    const float out = mag + dz * scale;
+    return (cmd > 0.0f) ? out : -out;
+}
+
 static motor_output_t left_output, right_output;
 static void drive_channel(pwm_channel_enum pwm, gpio_pin_enum dir, motor_output_t *out, float value)
 {
@@ -203,14 +216,28 @@ void moto_keys_tick_5ms(void)
     key_scanner();
 }
 
-void moto_encoder_tick_25ms(void)
+void moto_encoder_tick_5ms(void)
 {
+    static uint16 prev_enc_l, prev_enc_r;
+    static uint8 enc_seeded;
+    const uint16 cur_l = (uint16)encoder_get_count(MOTO_LEFT_ENC);
+    const uint16 cur_r = (uint16)encoder_get_count(MOTO_RIGHT_ENC);
+    int raw_l = 0, raw_r = 0;
+    if (enc_seeded)
+    {
+        /* Free-running 16-bit wraparound delta avoids lost pulses if a higher-priority ISR
+         * preempts between get and clear. */
+        raw_l = (int)(int16)(uint16)(cur_l - prev_enc_l);
+        raw_r = (int)(int16)(uint16)(cur_r - prev_enc_r);
+    }
+    prev_enc_l = cur_l;
+    prev_enc_r = cur_r;
+    enc_seeded = 1u;
+
     const int left_enc_sign = (moto_parameter[MP_LEFT_ENC_DIR] != 0.0f) ? -1 : 1;
     const int right_enc_sign = (moto_parameter[MP_RIGHT_ENC_DIR] != 0.0f) ? -1 : 1;
-    encoder_left = left_enc_sign * (int)encoder_get_count(MOTO_LEFT_ENC);
-    encoder_right = right_enc_sign * (int)encoder_get_count(MOTO_RIGHT_ENC);
-    encoder_clear_count(MOTO_LEFT_ENC);
-    encoder_clear_count(MOTO_RIGHT_ENC);
+    encoder_left = left_enc_sign * raw_l;
+    encoder_right = right_enc_sign * raw_r;
 
     const float left_norm = (float)encoder_left * MOTO_LEFT_ENC_SCALE;
     const float right_norm = (float)encoder_right * MOTO_RIGHT_ENC_SCALE;
@@ -218,16 +245,17 @@ void moto_encoder_tick_25ms(void)
     if (state == MOTO_GATE_NAV && nav_run.phase < NAV_HOLD)
     {
         /* Same polarity as the Pitch velocity feedback in PID.c (512-line equivalent). */
-        const int sum = (int)roundf(left_norm + right_norm);
-        nav_forward += moto_parameter[MP_P_DIR] != 0.0f ? sum : -sum;
+        const float sum = left_norm + right_norm;
+        nav_forward_acc += moto_parameter[MP_P_DIR] != 0.0f ? sum : -sum;
+        nav_forward = (int32_t)roundf(nav_forward_acc);
     }
-    const float speed_l = left_norm * 40.0f;
-    const float speed_r = right_norm * 40.0f;
+    const float speed_l = left_norm * 200.0f;
+    const float speed_r = right_norm * 200.0f;
     const uint8 cur = state;
     const uint8 roll_bal = (uint8)(mode_uses_roll(cur) && !mode_is_rate_test(cur));
     const uint8 pitch_bal = (uint8)(mode_uses_pitch(cur) && !mode_is_rate_test(cur));
-    moto_pid_velocity_25ms(0.5f * (speed_l - speed_r), 0.5f * (speed_l + speed_r),
-                           roll_bal, pitch_bal);
+    moto_pid_velocity_5ms(0.5f * (speed_l - speed_r), 0.5f * (speed_l + speed_r),
+                          roll_bal, pitch_bal);
 }
 
 void moto_control_tick_2ms(void)
@@ -263,6 +291,7 @@ void moto_control_tick_2ms(void)
                 if (requested == MOTO_GATE_NAV)
                 {
                     nav_forward = 0;
+                    nav_forward_acc = 0.0f;
                     nav_settling = 1;
                     nav_unstable_ms = gate_uptime_ms();
                     gate_start(&nav_run, nav_unstable_ms);
@@ -354,8 +383,10 @@ void moto_control_tick_2ms(void)
         stop_control(MOTO_IMU_WAIT);
         return;
     }
-    drive_channel(MOTO_LEFT_PWM, MOTO_LEFT_DIR, &left_output, left_pwm_sign * (common+differential));
-    drive_channel(MOTO_RIGHT_PWM, MOTO_RIGHT_DIR, &right_output, right_pwm_sign * (common-differential));
+    const float left_cmd = apply_motor_deadzone(common + differential, moto_parameter[MP_LEFT_DZ]);
+    const float right_cmd = apply_motor_deadzone(common - differential, moto_parameter[MP_RIGHT_DZ]);
+    drive_channel(MOTO_LEFT_PWM, MOTO_LEFT_DIR, &left_output, left_pwm_sign * left_cmd);
+    drive_channel(MOTO_RIGHT_PWM, MOTO_RIGHT_DIR, &right_output, right_pwm_sign * right_cmd);
 }
 
 void moto_status_snapshot(moto_status_t *out)
@@ -369,8 +400,8 @@ void moto_status_snapshot(moto_status_t *out)
     out->nav_peak = nav_run.peak;
     out->nav_crossing = state == MOTO_GATE_NAV && nav_run.phase == NAV_CROSS;
     out->encoder_left=encoder_left; out->encoder_right=encoder_right;
-    out->speed_left=(int)roundf((float)encoder_left * MOTO_LEFT_ENC_SCALE * 40.0f);
-    out->speed_right=(int)roundf((float)encoder_right * MOTO_RIGHT_ENC_SCALE * 40.0f);
+    out->speed_left=(int)roundf((float)encoder_left * MOTO_LEFT_ENC_SCALE * 200.0f);
+    out->speed_right=(int)roundf((float)encoder_right * MOTO_RIGHT_ENC_SCALE * 200.0f);
     out->pwm_left=left_output.duty; out->pwm_right=right_output.duty;
     out->dir_left=left_output.dir; out->dir_right=right_output.dir;
     out->active=output_active();

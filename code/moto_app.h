@@ -22,7 +22,7 @@ void moto_app_poll(void);
 void moto_sample_tick_1ms(void);
 void moto_control_tick_2ms(void);
 void moto_keys_tick_5ms(void);
-void moto_encoder_tick_25ms(void);
+void moto_encoder_tick_5ms(void);
 
 typedef struct {
     uint8 active, mode, seen;

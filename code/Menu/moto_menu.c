@@ -200,6 +200,8 @@ void moto_menu_init(void)
     item_param(motor,MP_RIGHT_DIR);
     item_param(motor,MP_LEFT_ENC_DIR);
     item_param(motor,MP_RIGHT_ENC_DIR);
+    item_param(motor,MP_LEFT_DZ);
+    item_param(motor,MP_RIGHT_DZ);
     action(motor,"Test Left",ACT_MOTOR_LEFT);
     action(motor,"Test Right",ACT_MOTOR_RIGHT);
     action(motor,"Test Both",ACT_MOTOR_BOTH);

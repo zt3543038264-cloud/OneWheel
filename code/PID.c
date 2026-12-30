@@ -53,15 +53,15 @@ static void reset_vel_axis(moto_vel_axis_t *v)
     v->clean = v->filt = v->lqi_filt = v->integral = v->lqi_int = 0.0f;
 }
 
-static float filter_vel_25ms(moto_vel_axis_t *v, float raw_cps)
+static float filter_vel_5ms(moto_vel_axis_t *v, float raw_cps)
 {
     if (!isfinite(raw_cps)) raw_cps = v->clean;
-    /* Slew-rate & sanity cap reject isolated EMI/chatter spikes without 3-point median dead-time. */
+    /* Slew-rate & sanity cap reject isolated EMI/chatter spikes without median dead-time. */
     const float step = clamp_symmetric(raw_cps - v->clean, MOTO_VEL_MAX_STEP_CPS);
     v->clean = clamp_symmetric(v->clean + step, MOTO_VEL_MAX_CPS);
-    /* Low-lag LPF (~20 ms time constant at 25 ms period) to avoid cascade velocity-loop phase sway. */
-    v->filt += 0.55f * (v->clean - v->filt);
-    v->lqi_filt += 0.55f * (v->clean - v->lqi_filt);
+    /* Low-lag LPF (~12 ms time constant at 5 ms period) keeps 200 Hz velocity loop crisp. */
+    v->filt += 0.30f * (v->clean - v->filt);
+    v->lqi_filt += 0.30f * (v->clean - v->lqi_filt);
     return v->filt;
 }
 
@@ -104,7 +104,7 @@ static void update_lqi_velocity_state(moto_vel_axis_t *v, float v_err,
         if (!winding_up)
         {
             const float z_limit = MOTO_LQI_I_PWM_LIMIT / abs_k4;
-            v->lqi_int = clamp_symmetric(v->lqi_int + v_err * 0.025f, z_limit);
+            v->lqi_int = clamp_symmetric(v->lqi_int + v_err * 0.005f, z_limit);
         }
     }
     *out_z = v->lqi_int;
@@ -161,15 +161,15 @@ float moto_pid_pitch_cmd_deg(void)
     return drive_pitch_tilt_slew;
 }
 
-void moto_pid_velocity_25ms(float roll_vel_cps, float pitch_vel_cps,
-                            unsigned char roll_bal_active, unsigned char pitch_bal_active)
+void moto_pid_velocity_5ms(float roll_vel_cps, float pitch_vel_cps,
+                           unsigned char roll_bal_active, unsigned char pitch_bal_active)
 {
-    const float r_filt = filter_vel_25ms(&roll_vel, roll_vel_cps);
-    const float p_filt = filter_vel_25ms(&pitch_vel, pitch_vel_cps);
+    const float r_filt = filter_vel_5ms(&roll_vel, roll_vel_cps);
+    const float p_filt = filter_vel_5ms(&pitch_vel, pitch_vel_cps);
     const unsigned char mode = drive_mode;
     const float r_req = drive_roll_req;
     const float p_req = drive_pitch_req;
-    const float vel_step = MOTO_REMOTE_VEL_SLEW_CPS2 * 0.025f;
+    const float vel_step = MOTO_REMOTE_VEL_SLEW_CPS2 * 0.005f;
 
     if (roll_bal_active)
     {
@@ -188,7 +188,7 @@ void moto_pid_velocity_25ms(float roll_vel_cps, float pitch_vel_cps,
             drive_roll_vel_slew = slew_toward(drive_roll_vel_slew, target_vel, vel_step);
             const float r_err = r_filt - drive_roll_vel_slew;
             if (moto_parameter[MP_R_VEL_KI] != 0.0f)
-                roll_vel.integral = clamp_symmetric(roll_vel.integral + r_err * 0.025f, MOTO_VEL_I_LIMIT);
+                roll_vel.integral = clamp_symmetric(roll_vel.integral + r_err * 0.005f, MOTO_VEL_I_LIMIT);
             else
                 roll_vel.integral = 0.0f;
             /* Positive v_roll (L>0, R<0) means drifting left; positive gain leans target Roll negative (right) to brake. */
@@ -225,7 +225,7 @@ void moto_pid_velocity_25ms(float roll_vel_cps, float pitch_vel_cps,
             drive_pitch_vel_slew = slew_toward(drive_pitch_vel_slew, target_vel, vel_step);
             const float p_err = p_filt - drive_pitch_vel_slew;
             if (moto_parameter[MP_P_VEL_KI] != 0.0f)
-                pitch_vel.integral = clamp_symmetric(pitch_vel.integral + p_err * 0.025f, MOTO_VEL_I_LIMIT);
+                pitch_vel.integral = clamp_symmetric(pitch_vel.integral + p_err * 0.005f, MOTO_VEL_I_LIMIT);
             else
                 pitch_vel.integral = 0.0f;
             /* Match MP_P_DIR polarity automatically so positive P Vel KP/KI always opposes drift. */
